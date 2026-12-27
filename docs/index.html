@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <!-- The security rule: this page and its worker may talk to this site's own files only. No other address, no forms. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self'; img-src 'self' blob:; style-src 'self'; manifest-src 'self'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self'; img-src 'self' blob: data:; style-src 'self'; manifest-src 'self'; form-action 'none'; base-uri 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <meta name="theme-color" content="#10151c">
@@ -22,14 +22,14 @@
   <video id="video" playsinline muted autoplay></video>
   <div id="camMsg" class="msg" hidden><p id="camText"></p><button id="camRetry" class="main">Turn on the camera</button></div>
   <header><span id="ready">Getting ready…</span><button id="openNames">My names</button></header>
-  <footer><button id="shot" aria-label="Take a picture"></button></footer>
+  <footer><button id="shot" aria-label="Take a picture"></button><button id="check" class="main" hidden></button></footer>
 </section>
-<section id="work"><div class="msg"><p id="workText">Reading the text…</p><progress id="bar" max="1" value="0"></progress><p class="dim">The picture stays on this phone.</p></div></section>
 <section id="review">
-  <div id="stage"><canvas id="view"></canvas></div>
+  <header><button id="prev" aria-label="Previous picture">‹</button><b id="count"></b><button id="next" aria-label="Next picture">›</button><i></i><button id="remove">Delete</button><button id="finish">Finish</button></header>
+  <div id="stage"><canvas id="view"></canvas><div id="wait" class="msg" hidden><p id="workText"></p><progress id="bar" max="1" value="0"></progress><p class="dim">The picture stays on this phone.</p></div></div>
   <div id="warn" hidden></div>
   <footer><p id="info"></p><p class="dim">Tap a box to remove it. Tap other text, or draw with your finger, to cover it. Pinch to zoom.</p>
-    <div class="row"><button id="again">New picture</button><button id="save">Save</button><button id="share" class="main">Share</button></div></footer>
+    <div class="row"><button id="again">Add more</button><button id="save">Save</button><button id="share" class="main">Share</button></div></footer>
 </section>
 <dialog id="names"><h2>My names</h2><p>Other server names or words to always cover, one on each line. The start of a name is enough. Kept on this phone only.</p>
   <textarea id="namesText" rows="7" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>

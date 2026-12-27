@@ -38,7 +38,7 @@ const SHOTS = { straight: [0, 0, 0.3, 1], tilted: [4, 0.00006, 0.7, 1], hard: [-
           for (let j = 0; j < 3; j++) od.data[q + j] = (on ? sd[(v * 2200 + u) * 4 + j] * 0.88 * m + 14 : 45) + g; od.data[q + 3] = 255;
         }
         og.putImageData(od, 0, 0); const jpg = await new Promise((z) => o.toBlob(z, 'image/jpeg', 0.85)), bm = await createImageBitmap(jpg); og.drawImage(bm, 0, 0);
-        const t = performance.now(); show('review'); read(o); await new Promise((z) => { const f = () => (document.body.dataset.screen === 'review' ? z() : setTimeout(f, 20)); f(); }); const ms = performance.now() - t;
+        const t = performance.now(); wipe(); look(add(o)); await new Promise((z) => { const f = () => (pic && cur.state === 'done' ? z() : setTimeout(f, 20)); f(); }); const ms = performance.now() - t;
         const tw = pic.width !== W || side; const missed = [];
         for (const q of truth) {   // the middle of each letter's place, across the whole secret
           let hit = 0, N = 60, bad = []; for (let i = 0; i < N; i++) { let [x, y] = fwd(q.x + q.w * (i + 0.5) / N, q.y + q.h * 0.55); if (side && pic.width !== W) [x, y] = [y, W - x]; if (x < 0 || y < 0 || x >= pic.width || y >= pic.height || covers.some((z) => inside(z, x, y))) hit++; else bad.push(i); }

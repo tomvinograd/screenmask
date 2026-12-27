@@ -1,13 +1,17 @@
 * { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
 html, body { height: 100%; overflow: hidden; background: #10151c; color: #eef2f6; font: 16px/1.4 system-ui, sans-serif; overscroll-behavior: none; user-select: none; -webkit-user-select: none; }
 section { position: fixed; inset: 0; display: none; flex-direction: column; }
-[data-screen=camera] #camera, [data-screen=work] #work, [data-screen=review] #review { display: flex; }
+[data-screen=camera] #camera, [data-screen=review] #review { display: flex; }
 video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
 header { position: relative; display: flex; justify-content: space-between; align-items: center; padding: calc(12px + env(safe-area-inset-top)) 16px 12px; }
 #ver { position: absolute; left: 0; right: 0; bottom: calc(6px + env(safe-area-inset-bottom)); z-index: 1; text-align: center; font-size: 13px; color: #c3ccd6; text-shadow: 0 0 4px #000; }
 #ready { background: #000a; padding: 6px 12px; border-radius: 16px; font-size: 14px; }
 #camera footer { position: relative; margin-top: auto; display: flex; justify-content: center; padding: 20px 20px calc(28px + env(safe-area-inset-bottom)); }
 #shot { width: 76px; height: 76px; border-radius: 50%; border: 5px solid #fff; background: #3fb6a8; padding: 0; }
+#check { position: absolute; right: 16px; bottom: calc(43px + env(safe-area-inset-bottom)); }
+video.flash { opacity: .25; }
+#review header { justify-content: flex-start; gap: 8px; padding-bottom: 8px; } #review header i { flex: 1; } #review header button { min-width: 46px; } #count { min-width: 56px; text-align: center; } button:disabled { opacity: .35; }
+#wait { position: absolute; inset: 0; margin: auto; height: max-content; }
 #shot.wanted { animation: beat .6s infinite alternate; } @keyframes beat { to { transform: scale(.86); } }
 #shot:disabled { opacity: .35; }
 button { font: inherit; min-height: 46px; padding: 0 16px; border: 0; border-radius: 12px; background: #2a3542; color: #eef2f6; }

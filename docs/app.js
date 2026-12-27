@@ -1,14 +1,17 @@
 'use strict';
-// ScreenMask: take a picture inside the app, cover server names / addresses, then save or share the covered copy.
-// The original lives in memory only (var pic). It is never written to storage and never sent anywhere.
-const VERSION = 5;   // the same number as APP in sw.js
+// ScreenMask: take pictures inside the app, cover server names / addresses, check each one, then save or share the covered copies.
+// The originals live in memory only (shots, pic). They are never written to storage and never sent anywhere.
+const VERSION = 6;   // the same number as APP in sw.js
 const $ = (id) => document.getElementById(id), BASE = new URL('./', location.href).href;
 const show = (s) => { document.body.dataset.screen = s; };
-let worker, isReady = false, waiting = null, broken = false, stream = null, pic = null, covers = [], lines = [], job = 0, made = null;
+let worker, isReady = false, broken = false, stream = null, job = 0;
+let shots = [];   // {url: the original, state: wait / reading / done / failed, turn, lines, covers, small, ms, seen, made: the covered copy}
+let cur = null, pic = null, covers = [], lines = [];   // the picture on the check screen
+let busy = null;   // the picture being read
 
 // ---------- version and how long things took on this phone (shown at the bottom of the camera screen) ----------
 const took = {}, sec = (ms) => (ms / 1000).toFixed(1) + ' s';
-function times() { $('ver').textContent = ['Version ' + VERSION, took.camera && 'camera ' + sec(took.camera), took.reader && 'reader ' + sec(took.reader), took.picture && 'last picture ' + sec(took.picture)].filter(Boolean).join(' · '); }
+function times() { $('ver').textContent = ['Version ' + VERSION, took.camera && 'camera ' + sec(took.camera), took.reader && 'reader ' + sec(took.reader) + ` (files ${sec(took.files)})`, took.picture && 'last picture ' + sec(took.picture)].filter(Boolean).join(' · '); }
 times();
 
 // ---------- text reader ----------
@@ -19,21 +22,19 @@ function startWorker(n = threads()) {
   const failed = (why) => {
     worker.terminate(); if (n === 1) broken = true;
     if (n > 1) { localStorage.setItem('oneThread', '1'); startWorker(1); return; }
-    $('ready').textContent = navigator.onLine ? 'Could not start. Close and open the app.' : 'Go online once to finish setting up.'; console.error(why);
-    if (waiting) { wipe(); show('camera'); openCamera(); }
+    $('ready').textContent = navigator.onLine ? 'Could not start. Close and open the app.' : 'Go online once to finish setting up.'; console.error(why); tell();
     keepOffline();
   };
-  worker.onerror = (e) => { if (!isReady) failed(e.message); else fail(); };
+  worker.onerror = (e) => { if (!isReady) { failed(e.message); return; } console.error(e.message); worker.terminate(); const s = busy; startWorker(n); if (s) finished(s, null); };
   worker.onmessage = ({ data: m }) => {
-    if (m.ready) { isReady = true; took.reader = performance.now(); times(); $('ready').textContent = 'Ready'; if (waiting) send(); keepOffline(); return; }
+    if (m.ready) { isReady = true; took.reader = performance.now(); took.files = m.files; times(); $('ready').textContent = 'Ready'; keepOffline(); next(); return; }
     if (!isReady) { failed(m.error); return; }
-    if (m.id !== job) return;
-    if (m.prog) $('bar').value = m.prog; else if (m.error) fail(m.error); else done(m.result);
+    if (m.id !== job || !busy) return;
+    if (m.prog) { busy.prog = m.prog; if (busy === cur) $('bar').value = m.prog; } else { if (m.error) console.error(m.error); finished(busy, m.result || null); }
   };
   worker.postMessage({ init: n, first: !(navigator.serviceWorker && navigator.serviceWorker.controller) });
 }
 const ready = () => { $('shot').disabled = noCamera || broken; };   // no need to wait for the text reader: the picture waits for it
-function fail(why) { console.error(why); wipe(); show('camera'); openCamera(); $('ready').textContent = 'That did not work. Try again.'; }
 
 // ---------- camera ----------
 // The button works from the first moment: a tap before the camera shows is kept (wanted) and taken at the first clear image.
@@ -42,7 +43,7 @@ const LENS = 350;   // ms after the first image for the camera to set light and 
 async function openCamera() {
   clearTimeout(rest); $('camMsg').hidden = true; noCamera = false; ready();
   const n = ++turn, v = $('video');
-  if (stream && stream.getTracks().every((t) => t.readyState === 'live')) { live = false; await v.play().catch(() => {}); await frame(v); if (n === turn) go(); return; }
+  if (stream && stream.getTracks().every((t) => t.readyState === 'live')) { live = false; lens(true); await v.play().catch(() => {}); await frame(v); await frame(v); if (n === turn) go(); return; }
   closeCamera(); turn = n;
   let s;
   try { s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } } }); } catch (e) {
@@ -57,43 +58,69 @@ async function openCamera() {
   await new Promise((ok) => setTimeout(ok, LENS)); if (n === turn) go();
 }
 const frame = (v) => new Promise((ok) => { setTimeout(ok, 1500); if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(ok); else setTimeout(ok, 200); });   // a new image has arrived
+const lens = (on) => { if (stream) stream.getTracks().forEach((t) => { t.enabled = on; }); };   // off = the camera rests, so it does not slow the reading
 function go() { live = true; if (wanted) shoot(); }
 function want(on) { wanted = on; $('shot').classList.toggle('wanted', on); }
 function closeCamera() { turn++; live = false; if (stream) stream.getTracks().forEach((t) => t.stop()); stream = null; $('video').srcObject = null; }
 
 function shoot() {
   const v = $('video'); if (!live || !v.videoWidth) { want(true); return; }
-  want(false); live = false;
+  want(false);
   const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
   c.getContext('2d', { willReadFrequently: true }).drawImage(v, 0, 0);
-  rest = setTimeout(closeCamera, 60000);   // the camera stays on for the next picture, a minute at most
-  read(c);
-}
-function read(c) {
-  took.from = performance.now(); pic = waiting = c; $('bar').value = 0; $('workText').textContent = isReady ? 'Reading the text…' : 'Getting the text reader ready…'; show('work');
-  if (isReady) send();
-}
-function send() {
-  const c = waiting; waiting = null; $('workText').textContent = 'Reading the text…';
-  const d = c.getContext('2d').getImageData(0, 0, c.width, c.height);
-  worker.postMessage({ id: ++job, buf: d.data.buffer, width: c.width, height: c.height, extra: myNames() }, [d.data.buffer]);
-}
-function wipe() {   // forget the original and everything made from it
-  job++; if (pic) { pic.width = pic.height = 0; } pic = waiting = null; covers = []; lines = []; made = null; $('view').width = $('view').height = 0;
+  v.classList.add('flash'); setTimeout(() => v.classList.remove('flash'), 120);
+  setTimeout(() => add(c), 30);
 }
 
-// ---------- covering ----------
-function done(r) {
-  if (r.turn) {
-    const o = document.createElement('canvas'), odd = r.turn % 2; o.width = odd ? pic.height : pic.width; o.height = odd ? pic.width : pic.height;
-    const g = o.getContext('2d', { willReadFrequently: true }); g.translate(o.width / 2, o.height / 2); g.rotate(r.turn * Math.PI / 2); g.drawImage(pic, -pic.width / 2, -pic.height / 2);
-    pic.width = pic.height = 0; pic = o;
-  }
-  took.picture = performance.now() - took.from; times();
-  lines = r.lines; covers = r.covers.map((c) => ({ ...c, color: colorAround(c) }));
-  $('warn').hidden = lines.length > 0 && !r.small;
-  $('warn').textContent = lines.length ? 'The text is small, so some may be missed. Move closer and take it again.' : 'No text was found. Check the picture yourself before sharing.';
-  show('review'); $('view').width = pic.width; $('view').height = pic.height; fit(); draw();
+// ---------- the pictures ----------
+function add(c) {   // kept as a small text in memory (not a file or a blob, which the browser may put on the disk)
+  const s = { url: c.toDataURL('image/jpeg', 0.95), state: 'wait', lines: [], covers: [] }; c.width = c.height = 0;
+  shots.push(s); badge(); next(); return s;
+}
+const badge = () => { $('check').hidden = !shots.length; $('check').textContent = 'Check ' + shots.length; };
+async function load(s) {   // the original, turned upright
+  const im = new Image(); im.src = s.url; await im.decode();
+  const odd = (s.turn || 0) % 2, o = document.createElement('canvas'); o.width = odd ? im.height : im.width; o.height = odd ? im.width : im.height;
+  const g = o.getContext('2d', { willReadFrequently: true }); g.translate(o.width / 2, o.height / 2); g.rotate((s.turn || 0) * Math.PI / 2); g.drawImage(im, -im.width / 2, -im.height / 2); g.setTransform(1, 0, 0, 1, 0, 0);
+  im.src = ''; return o;
+}
+async function next() {   // read the pictures one after the other
+  if (!isReady || busy) return;
+  const s = (cur && cur.state === 'wait' && cur) || shots.find((x) => x.state === 'wait'); if (!s) return;
+  busy = s; s.state = 'reading'; s.from = performance.now(); const id = ++job; if (s === cur) tell();
+  try {
+    const c = await load(s), d = c.getContext('2d').getImageData(0, 0, c.width, c.height); c.width = c.height = 0;
+    if (id === job && isReady) worker.postMessage({ id, buf: d.data.buffer, width: d.width, height: d.height, extra: myNames() }, [d.data.buffer]);
+  } catch (e) { console.error(e); if (id === job) finished(s, null); }
+}
+function finished(s, r) {
+  busy = null; s.state = r ? 'done' : 'failed';
+  if (r) { Object.assign(s, { turn: r.turn, lines: r.lines, covers: r.covers, small: r.small, ms: performance.now() - s.from }); took.picture = s.ms; times(); }
+  if (s === cur) look(s); next();
+}
+function close() { keep(); if (pic) pic.width = pic.height = 0; pic = null; cur = null; covers = []; lines = []; $('view').width = $('view').height = 0; }
+function wipe() { cur = null; close(); for (const s of shots) s.url = ''; shots = []; busy = null; job++; saved = false; badge(); }   // forget the originals and everything made from them
+
+// ---------- the check screen ----------
+let saved = false, looking = 0, hint = null;
+async function look(s) {
+  const n = ++looking; if (hint !== s) hint = null; if (s !== cur || pic) close(); cur = s; show('review'); tell(); if (s.state === 'wait') next();
+  if (s.state !== 'done') return;
+  const c = await load(s); if (n !== looking || cur !== s) { c.width = c.height = 0; return; }
+  pic = c; lines = s.lines; covers = s.covers; for (const b of covers) b.color = b.color || colorAround(b);
+  s.seen = true; $('view').width = pic.width; $('view').height = pic.height; fit(); draw(); tell();
+}
+function tell() {
+  if (!cur) return; const i = shots.indexOf(cur), many = shots.length > 1, done = cur.state === 'done';
+  $('count').textContent = i + 1 + ' of ' + shots.length; $('prev').disabled = i < 1; $('next').disabled = i >= shots.length - 1;
+  $('save').textContent = many ? 'Save all' : 'Save'; $('share').textContent = many ? 'Share all' : 'Share'; $('save').disabled = $('share').disabled = !many && !done;
+  $('wait').hidden = done; $('bar').hidden = cur.state === 'failed'; $('bar').value = cur.prog || 0;
+  $('workText').textContent = cur.state === 'failed' ? 'This picture could not be read. Delete it and take it again.' : broken ? 'The text reader did not start. Close the app and open it with internet.' : isReady ? 'Reading the text…' : 'Getting the text reader ready…';
+  $('warn').hidden = !done || (cur.lines.length > 0 && !cur.small);
+  $('warn').textContent = cur.lines.length ? 'The text is small, so some may be missed. Move closer and take it again.' : 'No text was found. Check the picture yourself before sharing.';
+  if (hint === cur) { $('warn').hidden = false; $('warn').textContent = 'Check this picture first. Then save or share them all.'; }
+  if (!done) $('info').textContent = '';
+  for (const b of ['finish', 'remove']) ask(b, false);
 }
 const inside = (b, x, y, pad = 0) => { const dx = x - b.cx, dy = y - b.cy, c = Math.cos(b.t), s = Math.sin(b.t); return Math.abs(dx * c + dy * s) <= b.w / 2 + pad && Math.abs(-dx * s + dy * c) <= b.h / 2 + pad; };
 function corners(b, pad) { const c = Math.cos(b.t), s = Math.sin(b.t), w = b.w / 2 + pad, h = b.h / 2 + pad; return [[-w, -h], [w, -h], [w, h], [-w, h]].map(([x, y]) => [b.cx + x * c - y * s, b.cy + x * s + y * c]); }
@@ -112,10 +139,11 @@ function paint(g, outlines) {
   for (const b of covers) { g.fillStyle = b.color; poly(b, 2 + b.h * 0.05); g.fill(); }
   if (outlines) { g.lineWidth = Math.max(2, 1.6 / view.s); for (const b of [...covers, ...(drag ? [drag] : [])]) { g.strokeStyle = b.sure ? '#3fb6a8' : '#ff9d1e'; poly(b, 2 + b.h * 0.05); g.stroke(); } }
 }
+let later = 0;
 function draw() {
-  if (!pic) return; paint($('view').getContext('2d'), true); made = null;
+  if (!pic) return; paint($('view').getContext('2d'), true); cur.made = null; saved = false; clearTimeout(later); if (!drag) later = setTimeout(keep, 400);
   const n = covers.length, u = covers.filter((c) => !c.sure).length;
-  $('info').textContent = `${n} covered${u ? ` · ${u} not sure (orange)` : ''}. Check the picture before you share it. (${sec(took.picture)})`;
+  $('info').textContent = `${n} covered${u ? ` · ${u} not sure (orange)` : ''}. Check the picture before you share it. (${sec(cur.ms)})`;
 }
 
 // ---------- touch: tap, draw a box, pinch ----------
@@ -156,15 +184,33 @@ $('stage').addEventListener('pointerup', up); $('stage').addEventListener('point
 addEventListener('resize', fit);
 
 // ---------- the covered copy ----------
-function file() {   // a new picture made from pixels only: no location, no phone details, nothing under the boxes
-  return made = made || new Promise((ok, no) => {
-    const c = document.createElement('canvas'); c.width = pic.width; c.height = pic.height; paint(c.getContext('2d'), false);
-    c.toBlob((b) => { c.width = c.height = 0; b ? ok(new File([b], `masked-${Date.now()}.jpg`, { type: 'image/jpeg' })) : no(new Error('no picture')); }, 'image/jpeg', 0.9);
-  });
+function keep() {   // a new picture made from pixels only: no location, no phone details, nothing under the boxes. Made ahead, so sharing is quick
+  clearTimeout(later); if (!cur || !pic || cur.made) return;
+  const c = document.createElement('canvas'), i = shots.indexOf(cur) + 1; c.width = pic.width; c.height = pic.height; paint(c.getContext('2d'), false);
+  cur.made = new Promise((ok, no) => c.toBlob((b) => { c.width = c.height = 0; b ? ok(new File([b], `masked-${Date.now()}-${i}.jpg`, { type: 'image/jpeg' })) : no(new Error('no picture')); }, 'image/jpeg', 0.9));
 }
-$('save').onclick = async () => { const f = await file(), a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); };
-$('share').onclick = async () => { const f = await file(); if (navigator.canShare && navigator.canShare({ files: [f] })) navigator.share({ files: [f] }).catch(() => {}); else $('save').click(); };
-$('again').onclick = () => { wipe(); if (newer) { location.reload(); return; } show('camera'); openCamera(); };
+function files() {   // the covered copies - only after every picture was looked at
+  keep(); const s = shots.find((x) => !x.seen || !x.made); if (!s) return Promise.all(shots.map((x) => x.made));
+  hint = s; look(s); return null;
+}
+function download(fs) { fs.forEach((f, i) => setTimeout(() => { const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }, i * 500)); saved = true; }
+$('save').onclick = async () => { const fs = await files(); if (fs) download(fs); };
+$('share').onclick = async () => { const fs = await files(); if (!fs) return; if (navigator.canShare && navigator.canShare({ files: fs })) navigator.share({ files: fs }).then(() => { saved = true; }, () => {}); else download(fs); };
+
+const step = (d) => { const s = shots[shots.indexOf(cur) + d]; if (s) look(s); };
+$('prev').onclick = () => step(-1); $('next').onclick = () => step(1);
+$('check').onclick = () => { want(false); live = false; lens(false); rest = setTimeout(closeCamera, 60000); look(shots.find((s) => !s.seen) || shots[shots.length - 1]); };   // the camera stays on for more pictures, a minute at most
+const camera = () => { looking++; close(); show('camera'); badge(); openCamera(); };
+$('again').onclick = camera;
+// Delete and Finish: the second tap does it
+const sure = {}; function ask(b, on) { clearTimeout(sure[b]); sure[b] = 0; if (on) sure[b] = setTimeout(() => ask(b, false), 3000); $(b).textContent = on ? 'Sure?' : b === 'finish' ? 'Finish' : 'Delete'; }
+$('remove').onclick = () => {
+  if (!sure.remove) { ask('remove', true); return; }
+  const i = shots.indexOf(cur), s = cur; cur = null; close(); s.url = ''; shots.splice(i, 1); if (busy === s) { busy = null; job++; next(); }
+  if (shots.length) look(shots[Math.min(i, shots.length - 1)]); else { wipe(); leave(); }
+};
+$('finish').onclick = () => { if (!saved && !sure.finish) { ask('finish', true); return; } wipe(); leave(); };
+const leave = () => { if (newer) location.reload(); else camera(); };
 $('shot').onclick = shoot; $('camRetry').onclick = openCamera;
 
 // ---------- my names ----------
@@ -189,10 +235,9 @@ function keepOffline() {
 // a new version is fetched in the background and starts by itself, never while a picture is open
 let newer = false; const sw = navigator.serviceWorker, had = !!(sw && sw.controller);
 if (had) {
-  sw.addEventListener('controllerchange', () => { newer = true; if (document.body.dataset.screen === 'camera' && !pic && !$('names').open) location.reload(); });
+  sw.addEventListener('controllerchange', () => { newer = true; if (document.body.dataset.screen === 'camera' && !shots.length && !$('names').open) location.reload(); });
   keepOffline();
   document.addEventListener('visibilitychange', () => { if (!document.hidden) sw.getRegistration().then((r) => r && r.update()).catch(() => {}); });
 }
-// the camera goes first; the text reader starts when it is on (or after 1.5 s)
-openCamera(); let begun = false; const begin = () => { if (!begun) { begun = true; startWorker(); } };
-$('video').addEventListener('playing', begin, { once: true }); setTimeout(begin, 1500);
+// the text reader starts first, before the camera is busy: started after it, it took 8-10 s instead of 2.3 s on a real phone
+startWorker(); openCamera();
