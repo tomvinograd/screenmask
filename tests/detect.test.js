@@ -16,3 +16,7 @@ for (const t of ['Total 1024 files', '28.12.2026', '12:30:45', 'report.txt', 'CP
 test('own names, also misread', () => { assert.deepEqual(got('on zeus01 and 0rion', ['zeus', 'orion']), ['zeus01', '0rion']); });
 for (const [t, w] of [['ongba4711prod', 'ongba4711prod'], ['r4336test Ready', 'r4336test'], ['c17812test', 'c17812test'], ['see grafana.mocktrack. details', 'grafana.mocktrack.'], ['mocktrack.iofor details', 'mocktrack.iofor']])
   test('cut or glued: ' + t, () => assert.deepEqual(got(t), [w]));
+test('the version shown = the version saved offline', () => {
+  const rd = (f) => require('fs').readFileSync(require('path').join(__dirname, '../docs', f), 'utf8');
+  assert.equal(rd('app.js').match(/const VERSION = (\d+)/)[1], rd('sw.js').match(/screenmask-app-(\d+)/)[1]);
+});

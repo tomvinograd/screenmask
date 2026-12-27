@@ -1,9 +1,15 @@
 'use strict';
 // ScreenMask: take a picture inside the app, cover server names / addresses, then save or share the covered copy.
 // The original lives in memory only (var pic). It is never written to storage and never sent anywhere.
+const VERSION = 4;   // the same number as APP in sw.js
 const $ = (id) => document.getElementById(id), BASE = new URL('./', location.href).href;
 const show = (s) => { document.body.dataset.screen = s; };
 let worker, isReady = false, waiting = null, broken = false, stream = null, pic = null, covers = [], lines = [], job = 0, made = null;
+
+// ---------- version and how long things took on this phone (shown at the bottom of the camera screen) ----------
+const took = {}, opened = performance.now(), sec = (ms) => (ms / 1000).toFixed(1) + ' s';
+function times() { $('ver').textContent = ['Version ' + VERSION, took.camera && 'camera ' + sec(took.camera), took.reader && 'reader ' + sec(took.reader), took.picture && 'last picture ' + sec(took.picture)].filter(Boolean).join(' · '); }
+times();
 
 // ---------- text reader ----------
 function threads() { return self.crossOriginIsolated && !localStorage.getItem('oneThread') ? Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) : 1; }
@@ -19,7 +25,7 @@ function startWorker(n = threads()) {
   };
   worker.onerror = (e) => { if (!isReady) failed(e.message); else fail(); };
   worker.onmessage = ({ data: m }) => {
-    if (m.ready) { isReady = true; $('ready').textContent = 'Ready'; if (waiting) send(); keepOffline(); return; }
+    if (m.ready) { isReady = true; took.reader = performance.now() - opened; times(); $('ready').textContent = 'Ready'; if (waiting) send(); keepOffline(); return; }
     if (!isReady) { failed(m.error); return; }
     if (m.id !== job) return;
     if (m.prog) $('bar').value = m.prog; else if (m.error) fail(m.error); else done(m.result);
@@ -36,6 +42,8 @@ async function openCamera() {
     stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
     if (document.body.dataset.screen !== 'camera' || document.hidden) { closeCamera(); return; }
     $('video').srcObject = stream; await $('video').play().catch(() => {});
+    if (!took.camera) { took.camera = performance.now() - opened; times(); }
+    if (!isReady && !broken) $('ready').textContent = 'You can take a picture';
   } catch (e) {
     stream = null; $('camMsg').hidden = false;
     $('camText').textContent = e.name === 'NotAllowedError' ? 'The app needs the camera. Allow it in the browser or phone settings, then tap below.' : 'No camera could be opened.';
@@ -51,7 +59,7 @@ function shoot() {
   closeCamera(); read(c);
 }
 function read(c) {
-  pic = waiting = c; $('bar').value = 0; $('workText').textContent = isReady ? 'Reading the text…' : 'Getting the text reader ready…'; show('work');
+  took.from = performance.now(); pic = waiting = c; $('bar').value = 0; $('workText').textContent = isReady ? 'Reading the text…' : 'Getting the text reader ready…'; show('work');
   if (isReady) send();
 }
 function send() {
@@ -70,6 +78,7 @@ function done(r) {
     const g = o.getContext('2d', { willReadFrequently: true }); g.translate(o.width / 2, o.height / 2); g.rotate(r.turn * Math.PI / 2); g.drawImage(pic, -pic.width / 2, -pic.height / 2);
     pic.width = pic.height = 0; pic = o;
   }
+  took.picture = performance.now() - took.from; times();
   lines = r.lines; covers = r.covers.map((c) => ({ ...c, color: colorAround(c) }));
   $('warn').hidden = lines.length > 0 && !r.small;
   $('warn').textContent = lines.length ? 'The text is small, so some may be missed. Move closer and take it again.' : 'No text was found. Check the picture yourself before sharing.';
@@ -95,7 +104,7 @@ function paint(g, outlines) {
 function draw() {
   if (!pic) return; paint($('view').getContext('2d'), true); made = null;
   const n = covers.length, u = covers.filter((c) => !c.sure).length;
-  $('info').textContent = `${n} covered${u ? ` · ${u} not sure (orange)` : ''}. Check the picture before you share it.`;
+  $('info').textContent = `${n} covered${u ? ` · ${u} not sure (orange)` : ''}. Check the picture before you share it. (${sec(took.picture)})`;
 }
 
 // ---------- touch: tap, draw a box, pinch ----------
@@ -144,7 +153,7 @@ function file() {   // a new picture made from pixels only: no location, no phon
 }
 $('save').onclick = async () => { const f = await file(), a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); };
 $('share').onclick = async () => { const f = await file(); if (navigator.canShare && navigator.canShare({ files: [f] })) navigator.share({ files: [f] }).catch(() => {}); else $('save').click(); };
-$('again').onclick = () => { wipe(); show('camera'); openCamera(); };
+$('again').onclick = () => { wipe(); if (newer) { location.reload(); return; } show('camera'); openCamera(); };
 $('shot').onclick = shoot; $('camRetry').onclick = openCamera;
 
 // ---------- my names ----------
@@ -163,7 +172,14 @@ addEventListener('pagehide', () => document.body.classList.add('away')); addEven
 // saving the files for offline use starts after the text reader has loaded, so the first opening downloads them once
 function keepOffline() {
   if (!('serviceWorker' in navigator)) return;
-  navigator.serviceWorker.register('sw.js');
+  navigator.serviceWorker.register('sw.js').catch(() => {});
   navigator.serviceWorker.ready.then(() => { if (isReady) $('ready').textContent = 'Ready · works offline'; });   // only once everything is saved
+}
+// a new version is fetched in the background and starts by itself, never while a picture is open
+let newer = false; const sw = navigator.serviceWorker, had = !!(sw && sw.controller);
+if (had) {
+  sw.addEventListener('controllerchange', () => { newer = true; if (document.body.dataset.screen === 'camera' && !pic && !$('names').open) location.reload(); });
+  keepOffline();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) sw.getRegistration().then((r) => r && r.update()).catch(() => {}); });
 }
 startWorker(); openCamera();

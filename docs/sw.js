@@ -1,6 +1,6 @@
 // Keeps the app's own files on the phone, so it opens and works with no network. It never sees or stores pictures.
 // A change to the app = a new number in APP; a new text reader = a new number in ENGINE.
-const APP = 'screenmask-app-3', ENGINE = 'screenmask-engine-2';
+const APP = 'screenmask-app-4', ENGINE = 'screenmask-engine-2';
 const APP_FILES = ['./', 'app.js', 'style.css', 'detect.js', 'ocr-worker.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 const ENGINE_FILES = ['engine/ort.wasm.min.js', 'engine/ort-wasm-simd-threaded.mjs', 'engine/ort-wasm-simd-threaded.wasm', 'engine/det2.onnx', 'engine/rec2.onnx', 'engine/dict.json'];
 const RULE = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self'; img-src 'self' blob:; style-src 'self'; manifest-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";

@@ -5,3 +5,5 @@ Take a picture of a screen; server names, URLs and IPs are covered on the phone,
 - `docs/detect.js` what counts as a secret · `docs/ocr-worker.js` reads the text · `docs/app.js` camera, review, saving · `docs/sw.js` offline copy (raise the number in `APP` with every change)
 - **Tests** (need `playwright-core` + Chrome; `PW` = its folder): `node --test tests/detect.test.js` · `node tests/privacy.js` · `node tests/accuracy.js -` (about a minute; a second word, e.g. `sideways`, runs only those)
 - **Made with** PaddleOCR PP-OCRv5 models (Apache-2.0) and onnxruntime-web (MIT).
+
+With every change raise both `VERSION` in `docs/app.js` and `APP` in `docs/sw.js` (a test compares them); `node tests/update.js` checks that phones get it by themselves.
