@@ -8,6 +8,7 @@ header { position: relative; display: flex; justify-content: space-between; alig
 #ready { background: #000a; padding: 6px 12px; border-radius: 16px; font-size: 14px; }
 #camera footer { position: relative; margin-top: auto; display: flex; justify-content: center; padding: 20px 20px calc(28px + env(safe-area-inset-bottom)); }
 #shot { width: 76px; height: 76px; border-radius: 50%; border: 5px solid #fff; background: #3fb6a8; padding: 0; }
+#shot.wanted { animation: beat .6s infinite alternate; } @keyframes beat { to { transform: scale(.86); } }
 #shot:disabled { opacity: .35; }
 button { font: inherit; min-height: 46px; padding: 0 16px; border: 0; border-radius: 12px; background: #2a3542; color: #eef2f6; }
 button.main { background: #3fb6a8; color: #06201d; font-weight: 600; }
