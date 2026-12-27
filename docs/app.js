@@ -1,7 +1,7 @@
 'use strict';
 // ScreenMask: take pictures inside the app, cover server names / addresses, check each one, then save or share the covered copies.
 // The originals live in memory only (shots, pic). They are never written to storage and never sent anywhere.
-const VERSION = 6;   // the same number as APP in sw.js
+const VERSION = 7;   // the same number as APP in sw.js
 const $ = (id) => document.getElementById(id), BASE = new URL('./', location.href).href;
 const show = (s) => { document.body.dataset.screen = s; };
 let worker, isReady = false, broken = false, stream = null, job = 0;
@@ -95,7 +95,7 @@ async function next() {   // read the pictures one after the other
 }
 function finished(s, r) {
   busy = null; s.state = r ? 'done' : 'failed';
-  if (r) { Object.assign(s, { turn: r.turn, lines: r.lines, covers: r.covers, small: r.small, ms: performance.now() - s.from }); took.picture = s.ms; times(); }
+  if (r) { Object.assign(s, { turn: r.turn, lines: r.lines, covers: r.covers, small: r.small, ms: performance.now() - s.from, how: `find ${sec(r.find)}, read ${sec(r.read)}, ${r.cores} core${r.cores > 1 ? 's' : ''}` }); took.picture = s.ms; times(); }
   if (s === cur) look(s); next();
 }
 function close() { keep(); if (pic) pic.width = pic.height = 0; pic = null; cur = null; covers = []; lines = []; $('view').width = $('view').height = 0; }
@@ -143,7 +143,7 @@ let later = 0;
 function draw() {
   if (!pic) return; paint($('view').getContext('2d'), true); cur.made = null; saved = false; clearTimeout(later); if (!drag) later = setTimeout(keep, 400);
   const n = covers.length, u = covers.filter((c) => !c.sure).length;
-  $('info').textContent = `${n} covered${u ? ` · ${u} not sure (orange)` : ''}. Check the picture before you share it. (${sec(cur.ms)})`;
+  $('info').textContent = `${n} covered${u ? ` · ${u} not sure (orange)` : ''}. Check the picture before you share it. (${sec(cur.ms)}: ${cur.how})`;
 }
 
 // ---------- touch: tap, draw a box, pinch ----------

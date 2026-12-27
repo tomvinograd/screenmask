@@ -20,3 +20,8 @@ test('the version shown = the version saved offline', () => {
   const rd = (f) => require('fs').readFileSync(require('path').join(__dirname, '../docs', f), 'utf8');
   assert.equal(rd('app.js').match(/const VERSION = (\d+)/)[1], rd('sw.js').match(/screenmask-app-(\d+)/)[1]);
 });
+test('one lost digit', () => assert.deepEqual(got('memory on pbf666prod ok'), ['pbf666prod']));
+test('a dash for a dot', () => assert.deepEqual(got('at 192.47-12.242 ok'), ['192.47-12.242']));
+test('a word stuck to an address', () => assert.deepEqual(got('placehttps://dsfa.mock.com'), ['https://dsfa.mock.com']));
+test('a date is not an address', () => assert.deepEqual(got('2026-12-28 10:15:02.123'), []));
+test('a digit stuck to an address', () => assert.deepEqual(got('1https://portal.mock.com/login'), ['https://portal.mock.com/login']));

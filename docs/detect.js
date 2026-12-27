@@ -16,12 +16,15 @@
     // the same with letters stuck in front (the reader drops spaces: "ongba4711prod"), or cut at the edge of the picture ("r4336test")
     { kind: 'server', re: new RegExp(`[a-zA-Z]{3,}${D}{4}[a-zA-Z0-9_-]*`, 'g'), sure: () => false, ok: (m) => /[a-zA-Z]{2}[a-zA-Z0-9]\d{2,}/.test(m) && count(m, /\d/g) >= 3 },
     { kind: 'server', re: /(?<![a-zA-Z0-9.:-])[a-zA-Z]{0,2}\d{2,6}[a-zA-Z]{3,}[a-zA-Z0-9_-]*/g, sure: () => false },
+    // one digit was lost ("pbf666prod")
+    { kind: 'server', re: /(?<![a-zA-Z0-9.-])[a-zA-Z]{3}\d{3}[a-zA-Z]{2,}[a-zA-Z0-9_-]*/g, sure: () => false },
     // \\server\share and user@server:
     { kind: 'server', re: /(?<=\\\\)[\w.-]+/g },
     { kind: 'server', re: /(?<=[\w.-]@)[\w.-]+/g },
     // web addresses with a beginning
     { kind: 'url', re: /\b[a-z][a-z0-9+.-]{1,11}\s?[:;]\s?[\/\\|]{1,2}\s?\S+/gi },
     { kind: 'url', re: /\b(?:https?|http5|nttps?|ftps?)[:;.\/]*[\w-]\S*/gi, sure: () => false },
+    { kind: 'url', re: /(?:https?|ftps?)\s?[:;]\s?[\/\\|]{1,2}\s?\S+/gi },   // also right after a digit or a letter
     { kind: 'url', re: /\bwww[.,\d]\S+/gi },
     // names with dots: portal.company.com, db.prod.local:8080/x
     { kind: 'url', re: new RegExp(`[a-z0-9_-]+(?:\\.[a-z0-9_-]+)*\\.(?:${TLD})(?![a-z0-9_-])\\.?(?::\\d+)?(?:[/?#]\\S*)?`, 'gi') },
@@ -30,7 +33,7 @@
     { kind: 'url', re: /[a-z0-9_-]+(?:\.[a-z0-9_-]+){2,}(?::\d+)?(?:[/?#]\S*)?/gi,
       ok: (m) => /[a-z]{2}/i.test(m) && !FILE.test(m), sure: () => false },
     // IPv4, also with misread digits, commas for dots, a port or /24
-    { kind: 'ip', re: new RegExp(`(?<![a-zA-Z0-9])${D}{1,3}(?:\\s?[.,]\\s?${D}{1,3}){3}(?:\\s?[:/]\\s?\\d{1,5})?`, 'g'),
+    { kind: 'ip', re: new RegExp(`(?<![a-zA-Z0-9])${D}{1,3}(?:\\s?[.,-]\\s?${D}{1,3}){3}(?:\\s?[:/]\\s?\\d{1,5})?`, 'g'),
       ok: (m) => count(m, /\d/g) >= 3 && m.includes('.'), sure: (m) => /^\d+(\.\d+){3}/.test(m) },
     // IPv4 with a lost dot, or cut at the edge
     { kind: 'ip', re: /(?<![\w.])\d[\d.]*\.[\d.]*\d(?![\w])/g, sure: () => false,
@@ -53,7 +56,8 @@
     for (const r of RULES) for (let m, i = 0; (r.re.lastIndex = i, m = r.re.exec(text)); ) {
       if (!m[0] || (r.ok && !r.ok(m[0]))) { i = m.index + 1; continue; }   // not it: look again from the next letter
       i = m.index + m[0].length;
-      add(m.index, m.index + m[0].length, r.kind, r.sure ? r.sure(m[0]) : true);
+      const glued = r.kind === 'url' ? Math.max(0, m[0].search(/(?:https?|ftps?|wss?|ldaps?|ssh|rdp)\s?[:;]/i)) : 0;   // "placehttps://": the word before it stays
+      add(m.index + glued, m.index + m[0].length, r.kind, r.sure ? r.sure(m[0]) : true);
     }
     for (const w of extra || []) if (w.trim().length > 1) for (const m of text.matchAll(own(w))) add(m.index, m.index + m[0].length, 'own', true);
     out.sort((x, y) => x.a - y.a);
