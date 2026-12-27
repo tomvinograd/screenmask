@@ -1,25 +1,41 @@
 // Reads the text in a picture, on the phone (PaddleOCR PP-OCRv5 through onnxruntime-web). Runs as a worker started from
 // a blob, so it is under the page's own security rule: it can reach this site's files only.
-/* global ort, findSecrets, BASE */
-importScripts(BASE + 'engine/ort.wasm.min.js', BASE + 'detect.js');
-let det, rec, dict;
-const DET_QUICK = 640, DET_LONG = 1600;
+/* global findSecrets, BASE */
+importScripts(BASE + 'detect.js');
+let dict;
+const DET_LONG = 1600;   // always this much detail: a lighter first look missed small text next to big text
 
+// ---------- the team of readers (reader.js): each takes the next piece as soon as it is free, so slow cores do not hold up fast ones ----------
+const team = [], jobs = [];
 let files = 0;
-async function init(threads, first) {
+function hire(det, rec) {
+  return new Promise((ok, no) => {
+    const w = new Worker(URL.createObjectURL(new Blob([`const BASE = ${JSON.stringify(BASE)}; importScripts(BASE + 'reader.js');`], { type: 'text/javascript' }))), me = { w, job: null };
+    const gone = (why) => { const i = team.indexOf(me); if (i < 0) { no(new Error(why)); return; } team.splice(i, 1); w.terminate(); if (me.job) { if (team.length && !me.job.again) { me.job.again = true; jobs.unshift(me.job); } else me.job.no(new Error(why)); } hand(); };
+    w.onerror = (e) => { e.preventDefault && e.preventDefault(); gone(e.message || 'a reader stopped'); };
+    w.onmessage = ({ data: m }) => {
+      if (m.ready) { team.push(me); ok(); hand(); return; }
+      if (m.error) { gone(m.error); return; }
+      const j = me.job; me.job = null; hand(); j.ok(m.out);
+    };
+    w.postMessage({ init: true, det, rec });
+  });
+}
+function hand() {
+  if (!team.length) { while (jobs.length) jobs.shift().no(new Error('no reader left')); return; }
+  for (const r of team) if (!r.job && jobs.length) { const j = r.job = jobs.shift(), x = j.make(); r.w.postMessage({ what: j.what, x, dims: j.dims }, [x.buffer]); }
+}
+const run = (what, dims, make) => new Promise((ok, no) => { jobs.push({ what, dims, make, ok, no }); hand(); });
+
+async function init(readers, first) {
   const t0 = performance.now();
-  ort.env.wasm.wasmPaths = BASE + 'engine/';
-  ort.env.wasm.numThreads = threads; ort.env.logLevel = 'error';
   const get = async (f) => { const r = await fetch(BASE + 'engine/' + f); if (!r.ok) throw new Error(f + ' ' + r.status); return r; };
   const bytes = (f) => get(f).then((x) => x.arrayBuffer());
   // first opening: the engine downloads side by side with the models, not after them
   const [d, r, j] = await Promise.all([bytes('det2.onnx'), bytes('rec2.onnx'), get('dict.json').then((x) => x.json()), first && bytes('ort-wasm-simd-threaded.wasm')]);
-  files = performance.now() - t0;
-  // det2 / rec2 = the PP-OCRv5 files already optimized (tools/prepare-models.md): the phone does not repeat that work
-  const o = { executionProviders: ['wasm'], graphOptimizationLevel: 'disabled', logSeverityLevel: 3 };
-  det = await ort.InferenceSession.create(new Uint8Array(d), o);
-  rec = await ort.InferenceSession.create(new Uint8Array(r), o);
-  dict = ['', ...j, ' '];
+  files = performance.now() - t0; dict = ['', ...j, ' '];
+  // det2 / rec2 = the PP-OCRv5 files already optimized (tools/prepare-models.md). One reader is enough to start; the others join when they are ready
+  await hire(d, r); (async () => { for (let i = 1; i < readers; i++) await hire(d, r).catch(() => {}); })();
 }
 
 // a w x h piece of the picture, read along direction (ux, uy) from corner (x0, y0); step = picture pixels per output pixel
@@ -70,26 +86,21 @@ function minRect(pts) {   // smallest turned rectangle around the points
   return best;
 }
 
-// A quick look at the whole picture first. Big text: that is enough. Small text: a second, detailed look, only at the part that has text.
-async function findLines(img) {
-  const long = Math.max(img.width, img.height), all = { x: 0, y: 0, w: img.width, h: img.height }, s1 = Math.min(1.5, DET_QUICK / long), s2 = Math.min(1.5, DET_LONG / long);
-  const a = await look(img, all, s1); if (s2 < s1 * 1.1) return join(a.boxes);
-  const hs = a.boxes.map((b) => Math.min(b.w, b.h) * s1).sort((p, q) => p - q), small = hs.length ? hs[Math.floor(hs.length * 0.1)] : 0;
-  if (small >= 21) return join(a.boxes);
-  const r = a.area, m = 0.05 * long; let part = all;
-  if (r) { const x = Math.max(0, r[0] - m), y = Math.max(0, r[1] - m); part = { x, y, w: Math.min(img.width, r[2] + m) - x, h: Math.min(img.height, r[3] + m) - y }; }
-  const b = (await look(img, part, small ? Math.min(s2, Math.max(s1 * 1.4, s1 * 40 / small)) : s2)).boxes;   // only as much detail as this text needs
-  // what only the quick look found stays too, but is never joined with the exact ones
-  const extra = a.boxes.filter((q) => !b.some((p) => { const c = Math.cos(p.t), s = Math.sin(p.t), dx = q.cx - p.cx, dy = q.cy - p.cy; return Math.abs(dx * c + dy * s) < (p.w + q.w) / 2 && Math.abs(-dx * s + dy * c) < (p.h + q.h) / 3; }));
-  return [...join(b), ...extra];
-}
+async function findLines(img) { return join(await look(img, { x: 0, y: 0, w: img.width, h: img.height }, Math.min(1.5, DET_LONG / Math.max(img.width, img.height)))); }
 async function look(img, part, s) {
   const w = Math.max(32, Math.round(part.w * s / 32) * 32), h = Math.max(32, Math.round(part.h * s / 32) * 32);
-  const sx = part.w / w, sy = part.h / h; let area = null;
-  const x = sample(img, part.x, part.y, 1, 0, sx, sy, w, h, w, [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]);
-  const res = await det.run({ [det.inputNames[0]]: new ort.Tensor('float32', x, [1, 3, h, w]) });
-  const p = res[det.outputNames[0]].data, seen = new Uint8Array(w * h), stack = [], boxes = [];
-  for (let i = 0; i < w * h; i++) if (p[i] > 0.12) { const X = part.x + (i % w) * sx, Y = part.y + ((i / w) | 0) * sy; if (!area) area = [X, Y, X, Y]; else { if (X < area[0]) area[0] = X; if (X > area[2]) area[2] = X; if (Y > area[3]) area[3] = Y; } }
+  const sx = part.w / w, sy = part.h / h, p = new Float32Array(w * h);
+  // in tiles that overlap, side by side
+  const cols = Math.ceil(w / 832), rows = Math.ceil(h / 832), M = 96, cw = Math.ceil(w / cols / 32) * 32, ch = Math.ceil(h / rows / 32) * 32, tiles = [];
+  for (let y = 0; y < h; y += ch) for (let x = 0; x < w; x += cw) tiles.push([x, y]);
+  await Promise.all(tiles.map(async ([x, y]) => {
+    const x0 = Math.max(0, x - M), y0 = Math.max(0, y - M), x1 = Math.min(w, x + cw + M), y1 = Math.min(h, y + ch + M), W = x1 - x0, H = y1 - y0;
+    const o = await run('det', [1, 3, H, W], () => sample(img, part.x + x0 * sx, part.y + y0 * sy, 1, 0, sx, sy, W, H, W, [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]));
+    // where tiles overlap the stronger one counts; the outermost 16 points of a tile are not reliable
+    const l = x0 ? 16 : 0, t = y0 ? 16 : 0, e = x1 < w ? 16 : 0, f = y1 < h ? 16 : 0;
+    for (let v = t; v < H - f; v++) for (let u = l, i = v * W + l, k = (v + y0) * w + x0 + l; u < W - e; u++, i++, k++) if (o[i] > p[k]) p[k] = o[i];
+  }));
+  const seen = new Uint8Array(w * h), stack = [], boxes = [];
   for (let i = 0; i < w * h; i++) {
     if (seen[i] || p[i] < 0.3) continue;
     let sum = 0, n = 0; const edge = []; stack.push(i); seen[i] = 1;
@@ -108,7 +119,7 @@ async function look(img, part, s) {
     const grow = r.w * r.h * 1.5 / (2 * (r.w + r.h)); r.w += 2 * grow; r.h += 2 * grow; r.cx += part.x; r.cy += part.y;
     boxes.push(r);
   }
-  return { boxes, area };
+  return boxes;
 }
 
 // pieces of one line that touch become one line again, so a name is never cut between two boxes
@@ -133,14 +144,15 @@ function join(boxes) {
 const turnBox = (b, q, w, h) => { const [cx, cy] = q === 1 ? [h - b.cy, b.cx] : q === 2 ? [w - b.cx, h - b.cy] : [b.cy, w - b.cx]; return q === 2 ? { ...b, parts: undefined, cx, cy } : { cx, cy, w: b.h, h: b.w, t: b.t }; };
 
 // The reader skips letters in very long lines, so those are read in pieces that overlap, and joined at a space
-const WIDER = 1.35;   // letters a little wider than they are: the reader then keeps double ones (666)
+const wider = (h) => (h < 90 ? 1.35 : 1.1);   // small letters a little wider than they are: the reader then keeps double ones (666)
 const LONGEST = 13, OVER = 3;   // in line heights
 async function readLine(img, b) {
   if (b.w <= LONGEST * 1.25 * b.h) return readPiece(img, b);
   const n = Math.ceil((b.w / b.h - OVER) / (LONGEST - OVER)), w = (b.w + (n - 1) * OVER * b.h) / n, hop = w - OVER * b.h, c = Math.cos(b.t), s = Math.sin(b.t);
+  const pieces = await Promise.all(Array.from({ length: n }, (_, i) => { const mid = i * hop + w / 2 - b.w / 2; return readPiece(img, { cx: b.cx + mid * c, cy: b.cy + mid * s, w, h: b.h, t: b.t }); }));
   let text = '', at = [], conf = [];
   for (let i = 0; i < n; i++) {
-    const x0 = i * hop, mid = x0 + w / 2 - b.w / 2, r = await readPiece(img, { cx: b.cx + mid * c, cy: b.cy + mid * s, w, h: b.h, t: b.t }), pos = r.at.map((a) => (x0 + a * w) / b.w);
+    const x0 = i * hop, r = pieces[i], pos = r.at.map((a) => (x0 + a * w) / b.w);
     let from = 0;
     if (i) {
       const z = (x0 + OVER * b.h / 2) / b.w, half = OVER * b.h * 0.36 / b.w; let cut = z, best = half;
@@ -155,13 +167,12 @@ async function readLine(img, b) {
   return { text, at, conf, score: conf.length ? conf.reduce((x, y) => x + y) / conf.length : 0 };
 }
 async function readPiece(img, b) {
-  const H = 48, w = Math.max(16, Math.round(b.w * H / b.h * WIDER)), W = Math.ceil((w + 8) / 32) * 32, c = Math.cos(b.t), s = Math.sin(b.t);
+  const H = 48, w = Math.max(16, Math.round(b.w * H / b.h * wider(b.h))), W = Math.ceil((w + 8) / 32) * 32, c = Math.cos(b.t), s = Math.sin(b.t);
   const x0 = b.cx - b.w / 2 * c + b.h / 2 * s, y0 = b.cy - b.w / 2 * s - b.h / 2 * c;
-  const x = sample(img, x0, y0, c, s, b.w / w, b.h / H, w, H, W, [0.5, 0.5, 0.5], [0.5, 0.5, 0.5]);
-  const o = (await rec.run({ [rec.inputNames[0]]: new ort.Tensor('float32', x, [1, 3, H, W]) }))[rec.outputNames[0]];
-  const [, T, C] = o.dims, d = o.data; let text = '', last = 0, sum = 0; const at = [], conf = [];
+  const o = await run('rec', [1, 3, H, W], () => sample(img, x0, y0, c, s, b.w / w, b.h / H, w, H, W, [0.5, 0.5, 0.5], [0.5, 0.5, 0.5]));
+  const T = o.k.length; let text = '', last = 0, sum = 0; const at = [], conf = [];
   for (let t = 0; t < T; t++) {
-    let k = 0, v = -1; for (let j = 0; j < C; j++) if (d[t * C + j] > v) { v = d[t * C + j]; k = j; }
+    const k = o.k[t], v = o.v[t];
     if (k && k !== last) { const ch = dict[k] || '?'; for (const u of ch) { text += u; at.push((t + 0.5) / T * W / w); conf.push(v); } sum += v; } 
     last = k;
   }
@@ -178,11 +189,12 @@ function turn(img, q) {   // q quarter turns clockwise
   return { data: new Uint8ClampedArray(o.buffer), width: W, height: H };
 }
 
-const kept = new Map();   // lines already read while finding which way is up
+const kept = new Map();   // each line is read once
+const once = (img, b) => { if (!kept.has(b)) kept.set(b, readLine(img, b)); return kept.get(b); };
 async function quality(img, boxes) {
-  const top = [...boxes].sort((a, b) => b.w / b.h - a.w / a.h).slice(0, 6); const got = [];
-  for (const b of top) { const r = await readLine(img, b); kept.set(b, r); got.push(r.text.length > 2 ? r.score : 0); }
-  got.sort((x, y) => y - x); got.length = Math.min(3, got.length);   // the best three: stripes on a photographed screen look like bad lines
+  // four lines of a handy length say enough; the two best count, as stripes and specks look like bad lines
+  const top = boxes.filter((b) => b.w > 3 * b.h).sort((a, b) => Math.abs(a.w / a.h - 8) - Math.abs(b.w / b.h - 8)).slice(0, 4);
+  const got = (await Promise.all((top.length ? top : boxes.slice(0, 4)).map((b) => once(img, b)))).map((r) => (r.text.length > 2 ? r.score : 0)).sort((x, y) => y - x).slice(0, 2);
   return got.length ? got.reduce((x, y) => x + y) / got.length : 0;
 }
 
@@ -194,14 +206,15 @@ function stretch(img, o, dir, kind, own, read) {
     let sum = 0, sq = 0;
     for (let i = 0; i < N; i++) {
       let v = 0; const y = ((i + 0.5) / N - 0.5) * o.h * 0.72;
-      for (let k = -1; k < 2; k++) { const u = d + k * step / 3, px = (o.cx + u * c - y * s) | 0, py = (o.cy + u * s + y * c) | 0; if (px < 0 || py < 0 || px >= W || py >= H) return -1; const p = (py * W + px) * 4; v += data[p] * 0.3 + data[p + 1] * 0.6 + data[p + 2] * 0.1; }
-      v /= 3; sum += v; sq += v * v;
+      for (let k = 0; k < 9; k++) { const u = d + ((k % 3) - 1) * step * 0.8, y2 = y + (((k / 3) | 0) - 1) * step * 0.8, px = (o.cx + u * c - y2 * s) | 0, py = (o.cy + u * s + y2 * c) | 0; if (px < 0 || py < 0 || px >= W || py >= H) return -1; const p = (py * W + px) * 4; v += data[p] * 0.3 + data[p + 1] * 0.6 + data[p + 2] * 0.1; }
+      v /= 9; sum += v;   // small patches: the fine stripes of a photographed screen even out
+      sq += v * v;
     }
     return Math.sqrt(Math.max(0, sq / N - (sum / N) ** 2));
   };
   const inside = []; for (let d = -o.w / 2 + o.h * 0.4; d < o.w / 2 - o.h * 0.4; d += step) inside.push(col(d));
   if (inside.length < 8) return; inside.sort((a, b) => a - b);
-  const line = Math.max(6, inside[Math.floor(inside.length * 0.6)] * 0.45), gap = o.h * (kind === 'url' || kind === 'ip' ? 0.42 : 0.3), from = o.w / 2 - o.h * 0.25;
+  const low = inside[Math.floor(inside.length * 0.08)], line = Math.max(6, low + (inside[Math.floor(inside.length * 0.6)] - low) * 0.4, low * 1.25), gap = o.h * (kind === 'url' || kind === 'ip' ? 0.42 : 0.3), from = o.w / 2 - o.h * 0.25;
   // where the next line that was read by itself begins: not further than that
   let stop = Infinity;
   for (const { b: q, r } of read) {
@@ -216,23 +229,32 @@ function stretch(img, o, dir, kind, own, read) {
   o.w += add; o.cx += dir * add / 2 * c; o.cy += dir * add / 2 * s;
 }
 
-async function scan(img, extra, say, cut) {
+async function scan(img, extra, say, cut, early) {
   kept.clear(); const t0 = performance.now();
   let q = 0, pic = img, boxes = await findLines(img); const flat = boxes.flatMap((b) => b.parts || [b]);
   const long = boxes.filter((b) => Math.max(b.w, b.h) > 2 * Math.min(b.w, b.h)), tall = long.filter((b) => b.h > b.w).length > long.length / 2;
+  const tell = () => { if (early) early({ turn: q, lines: boxes.map((b) => ({ cx: b.cx, cy: b.cy, w: b.w, h: b.h, t: b.t })) }); }, tDet = performance.now() - t0;
+  if (!tall) tell();   // the page shows the picture now, every line covered
   let best = tall ? 0 : await quality(img, boxes);
   if (boxes.length && best < 0.85) for (const k of tall ? [1, 3] : [2]) {   // the phone was held sideways or upside down
     const im = turn(img, k), bs = join(flat.map((b) => turnBox(b, k, img.width, img.height))), s = await quality(im, bs);
     if (s > best + 0.05) { best = s; q = k; pic = im; boxes = bs; }
   }
+  if (q % 2) { kept.clear(); boxes = await findLines(pic); }   // text is found better when it is upright: look again
   const t1 = performance.now(); if (cut) for (const b of boxes) { b.cx -= b.w * (1 - cut) / 2 * Math.cos(b.t); b.cy -= b.w * (1 - cut) / 2 * Math.sin(b.t); b.w *= cut; b.parts = undefined; kept.clear(); }   // for the tests: the reader stops too early
+  if (cut) for (const b of boxes) kept.delete(b);
   const lines = [], covers = [], todo = boxes.flatMap((b) => [b, ...(b.parts || []).filter((p) => p.w > 2 * p.h).map((p) => ({ ...p, part: true }))]); let small = 0;
   const put = (b, f0, f1, kind, sure) => { const mid = ((f0 + f1) / 2 - 0.5) * b.w; const o = { cx: b.cx + mid * Math.cos(b.t), cy: b.cy + mid * Math.sin(b.t), w: (f1 - f0) * b.w, h: b.h, t: b.t, kind, sure }; covers.push(o); return o; };
-  const read = [], open = []; let plain = false, whole = null; const later = [];
+  if (tall || q) tell();
+  const read = [], open = [], later = [], got = new Map(); let whole = null, ready = 0;
+  await Promise.all(boxes.map(async (b) => {
+    const r = await once(pic, b), i = todo.indexOf(b); got.set(b, r); say(++ready, boxes.length, r.score >= 0.8 && !findSecrets(r.text, extra).length && !/\d{3}|[.:\/\\@]\w/.test(r.text) ? boxes.indexOf(b) : -1);
+    if (r.score > 0.9 && !/[\d.,:;\/\\@_|-]/.test(r.text) && !(extra && extra.length)) return;   // only ordinary words, read well: no need to read its pieces again
+    const parts = []; for (let k = i + 1; k < todo.length && todo[k].part; k++) parts.push(todo[k]);
+    await Promise.all(parts.map(async (p) => got.set(p, await once(pic, p))));
+  }));
   for (let i = 0; i < todo.length; i++) {
-    const b = todo[i]; if (b.part && plain) continue; if (!b.part) whole = b;
-    const r = kept.get(b) || (await readLine(pic, b)); say(i + 1, todo.length);
-    if (!b.part) plain = r.score > 0.9 && !/[\d.,:;\/\\@_|-]/.test(r.text) && !(extra && extra.length);   // only ordinary words, read well: no need to read its pieces again
+    const b = todo[i], r = got.get(b); if (!r) continue; if (!b.part) whole = b;
     const line = { cx: b.cx, cy: b.cy, w: b.w, h: b.h, t: b.t };
     if (!b.part) { lines.push(line); if (b.h < 16) small++; }   // a joined line is read whole and also piece by piece: what either finds is covered
     const n = r.text.length;
@@ -250,11 +272,13 @@ async function scan(img, extra, say, cut) {
       while (e < n) {
         const rest = /^(\s+)(\S+)/.exec(r.text.slice(e)); if (!rest) break;
         const gap = r.at[e + rest[1].length] - r.at[e - 1], more2 = m.kind !== 'server' && m.kind !== 'own' && /^[\w-]*[.\/:][\w\/-]/.test(rest[2]);
-        if (gap > cw * (more2 ? 2.4 : 1.3)) break;
+        if (m.kind === 'server' || m.kind === 'own' || gap > cw * (more2 ? 2.4 : 0.95)) break;
         e += rest[0].length; f2 = e >= n ? 1 + more : Math.max((r.at[e - 1] + r.at[e]) / 2, r.at[e - 1] + cw * 1.2);
       }
       if (m.kind === 'url' && r.text[e - 1] === '.') f2 += 3 * cw;   // "grafana.mocktrack." - the ending was not read
       const o = put(b, f0, f2, m.kind, m.sure);
+      // a piece of a line that was read whole does not need it: its neighbour pieces are ordinary words
+      if (b.part && got.get(whole).score >= 0.6) continue;
       if (e >= n - 1) later.push([o, 1, m.kind, whole]); if (m.a <= 1) later.push([o, -1, m.kind, whole]);
       if (!b.part && m.a === 0) open.push({ b, dir: -1 }); if (!b.part && e >= n) open.push({ b, dir: 1 });
     }
@@ -263,7 +287,8 @@ async function scan(img, extra, say, cut) {
   // the reader stopped inside the last word of a line (writing goes on after it, and no other line was read there): cover that word
   for (const { b, r } of read) {
     const n = r.text.length; if (n < 2 || open.some((o) => o.b === b && o.dir > 0)) continue;
-    const a = r.text.search(/\S+\s*$/), o = { cx: 0, cy: 0, w: Math.max(b.h, (1 - Math.max(0, r.at[a] - (r.at[1] - r.at[0]))) * b.w), h: b.h, t: b.t, kind: 'unread', sure: false }, c = Math.cos(b.t), s = Math.sin(b.t), w0 = o.w;
+    const a = r.text.search(/\S+\s*$/); if (!/[a-z]*\d.*\d|[.:\/\\@]/i.test(r.text.slice(a)) || n - a < 3) continue;   // ordinary words stay
+    const o = { cx: 0, cy: 0, w: Math.max(b.h, (1 - Math.max(0, r.at[a] - (r.at[1] - r.at[0]))) * b.w), h: b.h, t: b.t, kind: 'unread', sure: false }, c = Math.cos(b.t), s = Math.sin(b.t), w0 = o.w;
     o.cx = b.cx + (b.w - o.w) / 2 * c; o.cy = b.cy + (b.w - o.w) / 2 * s; stretch(pic, o, 1, 'server', b, read);
     if (o.w - w0 < 0.7 * b.h || o.ink < 0.45) continue;   // (a table border is not writing)
     const ex = b.cx + (b.w / 2 + 0.4 * b.h) * c, ey = b.cy + (b.w / 2 + 0.4 * b.h) * s;
@@ -280,14 +305,15 @@ async function scan(img, extra, say, cut) {
       if (sp < 0) put(o, 0, 1, 'server', false); else if (dir > 0) put(o, 0, r.at[sp], 'server', false); else put(o, r.at[sp], 1, 'server', false);
     }
   }
-  return { find: t1 - t0, read: performance.now() - t1, cores: ort.env.wasm.numThreads, turn: q, lines, covers, small: boxes.length > 0 && small > boxes.length / 3 };
+  return { find: tDet, way: t1 - t0 - tDet, read: performance.now() - t1, cores: team.length, turn: q, lines, covers, small: boxes.length > 0 && small > boxes.length / 3 };
 }
 
 onmessage = async (e) => {
   const m = e.data;
   try {
     if (m.init) { await init(m.init, m.first); postMessage({ ready: true, files }); return; }
-    const r = await scan({ data: new Uint8ClampedArray(m.buf), width: m.width, height: m.height }, m.extra, (i, n) => postMessage({ id: m.id, prog: i / n }), m.cut);
+    kept.clear();
+    const r = await scan({ data: new Uint8ClampedArray(m.buf), width: m.width, height: m.height }, m.extra, (i, n, safe) => postMessage({ id: m.id, prog: i / n, safe }), m.cut, (first) => postMessage({ id: m.id, first }));
     if (!m.debug) for (const l of r.lines) delete l.text;   // the page needs only the places, not the words
     postMessage({ id: m.id, result: r });
   } catch (x) { postMessage({ id: m.id, error: String(x && x.message || x) }); }

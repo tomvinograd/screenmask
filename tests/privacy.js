@@ -15,7 +15,7 @@ let bad = 0; const check = (n, ok, x = '') => { if (!ok) bad++; console.log((ok 
   await p.reload(); await ready(); await p.screenshot({ path: path.join(out, 'ui-camera.png') });
 
   await c.setOffline(true); srv.close(); await p.reload(); await ready(); const before = asked.length, hits = srv.log.length;   // airplane mode
-  await p.click('#shot'); await p.click('#check'); await p.waitForFunction(() => pic && cur.state === 'done', null, { timeout: 40000 });
+  await p.click('#shot'); await p.click('#check'); await p.waitForFunction(() => pic && cur.state === 'done' && cur.seen, null, { timeout: 40000 });
   await p.screenshot({ path: path.join(out, 'ui-review.png') }); const usual = await p.evaluate(() => covers.length);
   const read = () => p.evaluate(() => new Promise((z) => { const h = worker.onmessage; worker.onmessage = (e) => { if (e.data.result) { worker.onmessage = h; z(e.data.result.lines.map((l) => l.text || '').join('\n')); } }; createImageBitmap(window.testBlob).then((im) => { const o = document.createElement('canvas'); o.width = im.width; o.height = im.height; const g = o.getContext('2d'); g.drawImage(im, 0, 0); const d = g.getImageData(0, 0, o.width, o.height); worker.postMessage({ id: -5, debug: 1, buf: d.data.buffer, width: o.width, height: o.height }); }); }));
   const [dl] = await Promise.all([p.waitForEvent('download'), p.click('#save')]); const saved = path.join(out, 'saved.jpg'); await dl.saveAs(saved);
@@ -23,7 +23,9 @@ let bad = 0; const check = (n, ok, x = '') => { if (!ok) bad++; console.log((ok 
   await p.evaluate(async () => { window.testBlob = (await files())[0]; }); const t = await read();
   check('works in airplane mode', true); check('normal words still readable', /running/.test(t) && /Backup/i.test(t), JSON.stringify(t));
   for (const x of SECRETS) check('not readable in the saved copy: ' + x, !t.toLowerCase().includes(x.slice(0, 7)));
-  check('no requests at all after the picture', asked.slice(before).filter((u) => !/ blob:/.test(u)).length === 0 && srv.log.length === hits, asked.slice(before).join(' '));
+  // readers that join late load the app's own files, from the copy on the phone: only these exact names, and the server sees nothing
+  const own = ['reader.js', 'engine/ort.wasm.min.js', 'engine/ort-wasm-simd-threaded.mjs', 'engine/ort-wasm-simd-threaded.wasm'].map((f) => 'GET ' + srv.url + f);
+  check('nothing is sent after the picture', asked.slice(before).every((u) => / blob:/.test(u) || own.includes(u)) && srv.log.length === hits, asked.slice(before).join(' '));
   check('only plain downloads of its own files, ever', asked.every((u) => /^GET (blob:)?http:\/\/localhost/.test(u) && !u.endsWith('BODY')));
 
   await c.setOffline(false); const evil = await (async () => { const h = require('http'); let n = 0; const e = h.createServer((q, r) => { n++; r.setHeader('access-control-allow-origin', '*'); r.end('x'); }); await new Promise((z) => e.listen(0, z)); return { url: `http://127.0.0.1:${e.address().port}/`, hits: () => n, close: () => e.close() }; })();
@@ -42,6 +44,6 @@ let bad = 0; const check = (n, ok, x = '') => { if (!ok) bad++; console.log((ok 
   // a slow phone: the reader starts 2.5 s late
   const p2 = await c.newPage(); await p2.addInitScript(() => { const W = Worker; window.Worker = class extends W { postMessage(m, t) { m.init ? setTimeout(() => super.postMessage(m), 2500) : super.postMessage(m, t); } }; });
   await p2.goto(srv.url); await p2.waitForFunction(() => !document.getElementById('shot').disabled); const early = await p2.evaluate(() => { const r = isReady; document.getElementById('shot').click(); return !r; }); await p2.waitForFunction(() => shots.length); await p2.click('#check');
-  await p2.waitForFunction(() => pic && cur.state === 'done', null, { timeout: 40000 }); const cv = await p2.evaluate(() => covers.length); check('a picture taken before the reader is ready is read after it', early && cv === usual, [early, cv, usual].join());
+  await p2.waitForFunction(() => pic && cur.state === 'done' && cur.seen, null, { timeout: 40000 }); const cv = await p2.evaluate(() => covers.length); check('a picture taken before the reader is ready is read after it', early && cv === usual, [early, cv, usual].join());
   console.log(bad ? bad + ' FAILED' : 'ALL PASSED'); await b.close(); process.exit(bad ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

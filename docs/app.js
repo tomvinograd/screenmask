@@ -1,7 +1,7 @@
 'use strict';
 // ScreenMask: take pictures inside the app, cover server names / addresses, check each one, then save or share the covered copies.
 // The originals live in memory only (shots, pic). They are never written to storage and never sent anywhere.
-const VERSION = 7;   // the same number as APP in sw.js
+const VERSION = 8;   // the same number as APP in sw.js
 const $ = (id) => document.getElementById(id), BASE = new URL('./', location.href).href;
 const show = (s) => { document.body.dataset.screen = s; };
 let worker, isReady = false, broken = false, stream = null, job = 0;
@@ -15,7 +15,7 @@ function times() { $('ver').textContent = ['Version ' + VERSION, took.camera && 
 times();
 
 // ---------- text reader ----------
-function threads() { return self.crossOriginIsolated && !localStorage.getItem('oneThread') ? Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) : 1; }
+function threads() { return localStorage.getItem('oneThread') ? 1 : Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) + (navigator.hardwareConcurrency >= 8 && navigator.deviceMemory >= 6 ? 2 : 0); }   // how many readers work side by side
 function startWorker(n = threads()) {
   const src = URL.createObjectURL(new Blob([`const BASE = ${JSON.stringify(BASE)}; importScripts(BASE + 'ocr-worker.js');`], { type: 'text/javascript' }));
   worker = new Worker(src); isReady = false;
@@ -30,7 +30,8 @@ function startWorker(n = threads()) {
     if (m.ready) { isReady = true; took.reader = performance.now(); took.files = m.files; times(); $('ready').textContent = 'Ready'; keepOffline(); next(); return; }
     if (!isReady) { failed(m.error); return; }
     if (m.id !== job || !busy) return;
-    if (m.prog) { busy.prog = m.prog; if (busy === cur) $('bar').value = m.prog; } else { if (m.error) console.error(m.error); finished(busy, m.result || null); }
+    if (m.first) { busy.turn = m.first.turn; busy.early = m.first.lines; busy.shown = performance.now() - busy.from; if (busy === cur) look(busy); }
+    else if (m.prog) { busy.prog = m.prog; if (m.safe >= 0 && busy.early) busy.early[m.safe].safe = true; if (busy === cur) { $('bar').value = m.prog; drawEarly(); } } else { if (m.error) console.error(m.error); finished(busy, m.result || null); }
   };
   worker.postMessage({ init: n, first: !(navigator.serviceWorker && navigator.serviceWorker.controller) });
 }
@@ -95,7 +96,7 @@ async function next() {   // read the pictures one after the other
 }
 function finished(s, r) {
   busy = null; s.state = r ? 'done' : 'failed';
-  if (r) { Object.assign(s, { turn: r.turn, lines: r.lines, covers: r.covers, small: r.small, ms: performance.now() - s.from, how: `find ${sec(r.find)}, read ${sec(r.read)}, ${r.cores} core${r.cores > 1 ? 's' : ''}` }); took.picture = s.ms; times(); }
+  if (r) { Object.assign(s, { turn: r.turn, lines: r.lines, covers: r.covers, small: r.small, ms: performance.now() - s.from, early: null, how: `shown ${sec(s.shown || 0)}, find ${sec(r.find)}, way up ${sec(r.way)}, read ${sec(r.read)}, ${r.cores} reader${r.cores > 1 ? 's' : ''}` }); took.picture = s.ms; times(); }
   if (s === cur) look(s); next();
 }
 function close() { keep(); if (pic) pic.width = pic.height = 0; pic = null; cur = null; covers = []; lines = []; $('view').width = $('view').height = 0; }
@@ -104,17 +105,26 @@ function wipe() { cur = null; close(); for (const s of shots) s.url = ''; shots 
 // ---------- the check screen ----------
 let saved = false, looking = 0, hint = null;
 async function look(s) {
-  const n = ++looking; if (hint !== s) hint = null; if (s !== cur || pic) close(); cur = s; show('review'); tell(); if (s.state === 'wait') next();
-  if (s.state !== 'done') return;
-  const c = await load(s); if (n !== looking || cur !== s) { c.width = c.height = 0; return; }
-  pic = c; lines = s.lines; covers = s.covers; for (const b of covers) b.color = b.color || colorAround(b);
-  s.seen = true; $('view').width = pic.width; $('view').height = pic.height; fit(); draw(); tell();
+  const n = ++looking, same = s === cur && pic && pic.turned === s.turn; if (hint !== s) hint = null; if (!same) close(); cur = s; show('review'); tell(); if (s.state === 'wait') next();
+  if (s.state !== 'done' && !s.early) return;
+  if (!same) {
+    const c = await load(s); if (n !== looking || cur !== s) { c.width = c.height = 0; return; }
+    pic = c; pic.turned = s.turn; $('view').width = pic.width; $('view').height = pic.height; fit();
+  }
+  if (s.state !== 'done') { tell(); drawEarly(); return; }
+  lines = s.lines; covers = s.covers; for (const b of covers) b.color = b.color || colorAround(b);
+  s.seen = true; draw(); tell();
+}
+function drawEarly() {   // still reading: every line is covered until it was read and has nothing to hide
+  if (!cur || !pic || !cur.early) return; const g = $('view').getContext('2d'); g.drawImage(pic, 0, 0);
+  for (const b of cur.early) if (!b.safe) { g.fillStyle = b.color = b.color || colorAround(b); g.beginPath(); corners(b, 2 + b.h * 0.05).forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.closePath(); g.fill(); g.lineWidth = Math.max(1.5, 1 / view.s); g.strokeStyle = '#8a99a8'; g.stroke(); }
+  $('info').textContent = `Reading… ${Math.round((cur.prog || 0) * 100)}%. Each line stays covered until it was checked.`;
 }
 function tell() {
   if (!cur) return; const i = shots.indexOf(cur), many = shots.length > 1, done = cur.state === 'done';
   $('count').textContent = i + 1 + ' of ' + shots.length; $('prev').disabled = i < 1; $('next').disabled = i >= shots.length - 1;
   $('save').textContent = many ? 'Save all' : 'Save'; $('share').textContent = many ? 'Share all' : 'Share'; $('save').disabled = $('share').disabled = !many && !done;
-  $('wait').hidden = done; $('bar').hidden = cur.state === 'failed'; $('bar').value = cur.prog || 0;
+  $('wait').hidden = done || !!(cur.early && pic); $('bar').hidden = cur.state === 'failed'; $('bar').value = cur.prog || 0;
   $('workText').textContent = cur.state === 'failed' ? 'This picture could not be read. Delete it and take it again.' : broken ? 'The text reader did not start. Close the app and open it with internet.' : isReady ? 'Reading the text…' : 'Getting the text reader ready…';
   $('warn').hidden = !done || (cur.lines.length > 0 && !cur.small);
   $('warn').textContent = cur.lines.length ? 'The text is small, so some may be missed. Move closer and take it again.' : 'No text was found. Check the picture yourself before sharing.';
@@ -141,7 +151,7 @@ function paint(g, outlines) {
 }
 let later = 0;
 function draw() {
-  if (!pic) return; paint($('view').getContext('2d'), true); cur.made = null; saved = false; clearTimeout(later); if (!drag) later = setTimeout(keep, 400);
+  if (!pic || cur.state !== 'done') return; paint($('view').getContext('2d'), true); cur.made = null; saved = false; clearTimeout(later); if (!drag) later = setTimeout(keep, 400);
   const n = covers.length, u = covers.filter((c) => !c.sure).length;
   $('info').textContent = `${n} covered${u ? ` · ${u} not sure (orange)` : ''}. Check the picture before you share it. (${sec(cur.ms)}: ${cur.how})`;
 }
@@ -155,7 +165,7 @@ const toPic = ([x, y]) => [(x - view.x) / view.s, (y - view.y) / view.s];
 const two = () => { const [a, b] = [...fingers.values()]; return { d: Math.hypot(a[0] - b[0], a[1] - b[1]), x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2 }; };
 $('stage').addEventListener('pointerdown', (e) => {
   $('stage').setPointerCapture(e.pointerId); fingers.set(e.pointerId, at(e));
-  if (fingers.size === 1) { start = at(e); moved = false; drag = null; } else if (fingers.size === 2) { drag = null; start = null; pinch = { ...two(), vx: view.x, vy: view.y, s: view.s }; draw(); }
+  if (fingers.size === 1 && cur && cur.state === 'done') { start = at(e); moved = false; drag = null; } else if (fingers.size === 2) { drag = null; start = null; pinch = { ...two(), vx: view.x, vy: view.y, s: view.s }; draw(); }
 });
 $('stage').addEventListener('pointermove', (e) => {
   if (!fingers.has(e.pointerId)) return; fingers.set(e.pointerId, at(e));
@@ -185,7 +195,7 @@ addEventListener('resize', fit);
 
 // ---------- the covered copy ----------
 function keep() {   // a new picture made from pixels only: no location, no phone details, nothing under the boxes. Made ahead, so sharing is quick
-  clearTimeout(later); if (!cur || !pic || cur.made) return;
+  clearTimeout(later); if (!cur || !pic || cur.state !== 'done' || cur.made) return;
   const c = document.createElement('canvas'), i = shots.indexOf(cur) + 1; c.width = pic.width; c.height = pic.height; paint(c.getContext('2d'), false);
   cur.made = new Promise((ok, no) => c.toBlob((b) => { c.width = c.height = 0; b ? ok(new File([b], `masked-${Date.now()}-${i}.jpg`, { type: 'image/jpeg' })) : no(new Error('no picture')); }, 'image/jpeg', 0.9));
 }
