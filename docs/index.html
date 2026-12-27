@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- The security rule: this page and its worker may talk to this site's own files only. No other address, no forms. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self'; img-src 'self' blob:; style-src 'self'; manifest-src 'self'; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#10151c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="ScreenMask">
+<title>ScreenMask</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-screen="camera">
+<section id="camera">
+  <video id="video" playsinline muted autoplay></video>
+  <div id="camMsg" class="msg" hidden><p id="camText"></p><button id="camRetry" class="main">Turn on the camera</button></div>
+  <header><span id="ready">Getting ready…</span><button id="openNames">My names</button></header>
+  <footer><button id="shot" aria-label="Take a picture" disabled></button></footer>
+</section>
+<section id="work"><div class="msg"><p id="workText">Reading the text…</p><progress id="bar" max="1" value="0"></progress><p class="dim">The picture stays on this phone.</p></div></section>
+<section id="review">
+  <div id="stage"><canvas id="view"></canvas></div>
+  <div id="warn" hidden></div>
+  <footer><p id="info"></p><p class="dim">Tap a box to remove it. Tap other text, or draw with your finger, to cover it. Pinch to zoom.</p>
+    <div class="row"><button id="again">New picture</button><button id="save">Save</button><button id="share" class="main">Share</button></div></footer>
+</section>
+<dialog id="names"><h2>My names</h2><p>Other server names or words to always cover, one on each line. The start of a name is enough. Kept on this phone only.</p>
+  <textarea id="namesText" rows="7" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+  <div class="row"><button id="namesCancel">Cancel</button><button id="namesSave" class="main">Save</button></div></dialog>
+<div id="curtain"></div>
+<script src="app.js"></script>
+</body>
+</html>
