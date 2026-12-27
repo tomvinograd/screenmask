@@ -5,12 +5,15 @@ importScripts(BASE + 'engine/ort.wasm.min.js', BASE + 'detect.js');
 let det, rec, dict;
 const DET_LONG = 1600;
 
-async function init(threads) {
+async function init(threads, first) {
   ort.env.wasm.wasmPaths = BASE + 'engine/';
   ort.env.wasm.numThreads = threads; ort.env.logLevel = 'error';
   const get = async (f) => { const r = await fetch(BASE + 'engine/' + f); if (!r.ok) throw new Error(f + ' ' + r.status); return r; };
-  const [d, r, j] = await Promise.all([get('det.onnx').then((x) => x.arrayBuffer()), get('rec.onnx').then((x) => x.arrayBuffer()), get('dict.json').then((x) => x.json())]);
-  const o = { executionProviders: ['wasm'], graphOptimizationLevel: 'all', logSeverityLevel: 3 };
+  const bytes = (f) => get(f).then((x) => x.arrayBuffer());
+  // first opening: the engine downloads side by side with the models, not after them
+  const [d, r, j] = await Promise.all([bytes('det2.onnx'), bytes('rec2.onnx'), get('dict.json').then((x) => x.json()), first && bytes('ort-wasm-simd-threaded.wasm')]);
+  // det2 / rec2 = the PP-OCRv5 files already optimized (tools/prepare-models.md): the phone does not repeat that work
+  const o = { executionProviders: ['wasm'], graphOptimizationLevel: 'disabled', logSeverityLevel: 3 };
   det = await ort.InferenceSession.create(new Uint8Array(d), o);
   rec = await ort.InferenceSession.create(new Uint8Array(r), o);
   dict = ['', ...j, ' '];
@@ -182,7 +185,7 @@ async function scan(img, extra, say) {
 onmessage = async (e) => {
   const m = e.data;
   try {
-    if (m.init) { await init(m.init); postMessage({ ready: true }); return; }
+    if (m.init) { await init(m.init, m.first); postMessage({ ready: true }); return; }
     const r = await scan({ data: new Uint8ClampedArray(m.buf), width: m.width, height: m.height }, m.extra, (i, n) => postMessage({ id: m.id, prog: i / n }));
     if (!m.debug) for (const l of r.lines) delete l.text;   // the page needs only the places, not the words
     postMessage({ id: m.id, result: r });

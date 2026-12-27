@@ -3,7 +3,7 @@
 // The original lives in memory only (var pic). It is never written to storage and never sent anywhere.
 const $ = (id) => document.getElementById(id), BASE = new URL('./', location.href).href;
 const show = (s) => { document.body.dataset.screen = s; };
-let worker, isReady = false, stream = null, pic = null, covers = [], lines = [], job = 0, made = null;
+let worker, isReady = false, waiting = null, broken = false, stream = null, pic = null, covers = [], lines = [], job = 0, made = null;
 
 // ---------- text reader ----------
 function threads() { return self.crossOriginIsolated && !localStorage.getItem('oneThread') ? Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) : 1; }
@@ -11,20 +11,22 @@ function startWorker(n = threads()) {
   const src = URL.createObjectURL(new Blob([`const BASE = ${JSON.stringify(BASE)}; importScripts(BASE + 'ocr-worker.js');`], { type: 'text/javascript' }));
   worker = new Worker(src); isReady = false;
   const failed = (why) => {
-    worker.terminate();
+    worker.terminate(); if (n === 1) broken = true;
     if (n > 1) { localStorage.setItem('oneThread', '1'); startWorker(1); return; }
     $('ready').textContent = navigator.onLine ? 'Could not start. Close and open the app.' : 'Go online once to finish setting up.'; console.error(why);
+    if (waiting) { wipe(); show('camera'); openCamera(); }
+    keepOffline();
   };
   worker.onerror = (e) => { if (!isReady) failed(e.message); else fail(); };
   worker.onmessage = ({ data: m }) => {
-    if (m.ready) { isReady = true; $('ready').textContent = 'Ready · works offline'; ready(); return; }
+    if (m.ready) { isReady = true; $('ready').textContent = 'Ready · works offline'; if (waiting) send(); keepOffline(); return; }
     if (!isReady) { failed(m.error); return; }
     if (m.id !== job) return;
     if (m.prog) $('bar').value = m.prog; else if (m.error) fail(m.error); else done(m.result);
   };
-  worker.postMessage({ init: n });
+  worker.postMessage({ init: n, first: !(navigator.serviceWorker && navigator.serviceWorker.controller) });
 }
-const ready = () => { $('shot').disabled = !(isReady && stream); };
+const ready = () => { $('shot').disabled = !stream || broken; };   // no need to wait for the text reader: the picture waits for it
 function fail(why) { console.error(why); wipe(); show('camera'); openCamera(); $('ready').textContent = 'That did not work. Try again.'; }
 
 // ---------- camera ----------
@@ -49,12 +51,16 @@ function shoot() {
   closeCamera(); read(c);
 }
 function read(c) {
-  pic = c; $('bar').value = 0; show('work');
+  pic = waiting = c; $('bar').value = 0; $('workText').textContent = isReady ? 'Reading the text…' : 'Getting the text reader ready…'; show('work');
+  if (isReady) send();
+}
+function send() {
+  const c = waiting; waiting = null; $('workText').textContent = 'Reading the text…';
   const d = c.getContext('2d').getImageData(0, 0, c.width, c.height);
   worker.postMessage({ id: ++job, buf: d.data.buffer, width: c.width, height: c.height, extra: myNames() }, [d.data.buffer]);
 }
 function wipe() {   // forget the original and everything made from it
-  job++; if (pic) { pic.width = pic.height = 0; } pic = null; covers = []; lines = []; made = null; $('view').width = $('view').height = 0;
+  job++; if (pic) { pic.width = pic.height = 0; } pic = waiting = null; covers = []; lines = []; made = null; $('view').width = $('view').height = 0;
 }
 
 // ---------- covering ----------
@@ -154,5 +160,6 @@ document.addEventListener('visibilitychange', () => {
 });
 addEventListener('pagehide', () => document.body.classList.add('away')); addEventListener('pageshow', () => document.body.classList.remove('away'));
 
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+// saving the files for offline use starts after the text reader has loaded, so the first opening downloads them once
+function keepOffline() { if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js'); }
 startWorker(); openCamera();

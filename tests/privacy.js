@@ -9,14 +9,14 @@ let bad = 0; const check = (n, ok, x = '') => { if (!ok) bad++; console.log((ok 
   fs.writeFileSync(cam, await s.screenshot({ type: 'jpeg', quality: 92 })); await b0.close();
   const b = await launch(['--use-file-for-fake-video-capture=' + cam]), c = await b.newContext({ ...phone, acceptDownloads: true }), p = await c.newPage(), asked = [];
   c.on('request', (r) => asked.push(r.method() + ' ' + r.url() + (r.postData() ? ' BODY' : '')));
-  const ready = () => p.waitForFunction(() => !document.getElementById('shot').disabled, null, { timeout: 40000 });
+  const ready = () => p.waitForFunction(() => isReady && !document.getElementById('shot').disabled, null, { timeout: 40000 });
   await p.goto(srv.url); await ready(); await p.evaluate(() => navigator.serviceWorker.ready);
-  await p.waitForFunction(async () => (await (await caches.open('screenmask-engine-1')).keys()).length === 6 && !!navigator.serviceWorker.controller, null, { timeout: 20000 });
+  await p.waitForFunction(async () => (await (await caches.open('screenmask-engine-2')).keys()).length === 6 && !!navigator.serviceWorker.controller, null, { timeout: 20000 });
   await p.reload(); await ready(); await p.screenshot({ path: path.join(out, 'ui-camera.png') });
 
   await c.setOffline(true); srv.close(); const before = asked.length, hits = srv.log.length;   // airplane mode
   await p.click('#shot'); await p.waitForFunction(() => document.body.dataset.screen === 'review', null, { timeout: 40000 });
-  await p.screenshot({ path: path.join(out, 'ui-review.png') });
+  await p.screenshot({ path: path.join(out, 'ui-review.png') }); const usual = await p.evaluate(() => covers.length);
   const read = () => p.evaluate(() => new Promise((z) => { const h = worker.onmessage; worker.onmessage = (e) => { if (e.data.result) { worker.onmessage = h; z(e.data.result.lines.map((l) => l.text || '').join('\n')); } }; createImageBitmap(window.testBlob).then((im) => { const o = document.createElement('canvas'); o.width = im.width; o.height = im.height; const g = o.getContext('2d'); g.drawImage(im, 0, 0); const d = g.getImageData(0, 0, o.width, o.height); worker.postMessage({ id: -5, debug: 1, buf: d.data.buffer, width: o.width, height: o.height }); }); }));
   const [dl] = await Promise.all([p.waitForEvent('download'), p.click('#save')]); const saved = path.join(out, 'saved.jpg'); await dl.saveAs(saved);
   const jpg = fs.readFileSync(saved); check('saved copy has no phone details (EXIF)', jpg[0] === 0xff && !jpg.includes('Exif'));
@@ -39,5 +39,9 @@ let bad = 0; const check = (n, ok, x = '') => { if (!ok) bad++; console.log((ok 
   await p.mouse.move(60, 120); await p.mouse.down(); await p.mouse.move(150, 160, { steps: 3 }); await p.mouse.up(); check('drawing adds a box', (await p.evaluate(() => covers.length)) === n0 + 1);
   await p.click('#again'); check('the original is forgotten on New picture', await p.evaluate(() => pic === null && made === null && document.getElementById('view').width === 0));
   await p.click('#openNames'); await p.screenshot({ path: path.join(out, 'ui-names.png') });
+  // a slow phone: the reader starts 2.5 s late
+  const p2 = await c.newPage(); await p2.addInitScript(() => { const W = Worker; window.Worker = class extends W { postMessage(m, t) { m.init ? setTimeout(() => super.postMessage(m), 2500) : super.postMessage(m, t); } }; });
+  await p2.goto(srv.url); await p2.waitForFunction(() => !document.getElementById('shot').disabled); const early = await p2.evaluate(() => { const r = isReady; document.getElementById('shot').click(); return !r; });
+  await p2.waitForFunction(() => document.body.dataset.screen === 'review', null, { timeout: 40000 }); const cv = await p2.evaluate(() => covers.length); check('a picture taken before the reader is ready is read after it', early && cv === usual, [early, cv, usual].join());
   console.log(bad ? bad + ' FAILED' : 'ALL PASSED'); await b.close(); process.exit(bad ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });
