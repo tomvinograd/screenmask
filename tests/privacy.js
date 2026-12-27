@@ -11,10 +11,10 @@ let bad = 0; const check = (n, ok, x = '') => { if (!ok) bad++; console.log((ok 
   c.on('request', (r) => asked.push(r.method() + ' ' + r.url() + (r.postData() ? ' BODY' : '')));
   const ready = () => p.waitForFunction(() => isReady && !document.getElementById('shot').disabled, null, { timeout: 40000 });
   await p.goto(srv.url); await ready(); await p.evaluate(() => navigator.serviceWorker.ready);
-  await p.waitForFunction(async () => (await (await caches.open('screenmask-engine-2')).keys()).length === 6 && !!navigator.serviceWorker.controller, null, { timeout: 20000 });
+  await p.waitForFunction(() => document.getElementById('ready').textContent.includes('offline') && !!navigator.serviceWorker.controller, null, { timeout: 20000 });
   await p.reload(); await ready(); await p.screenshot({ path: path.join(out, 'ui-camera.png') });
 
-  await c.setOffline(true); srv.close(); const before = asked.length, hits = srv.log.length;   // airplane mode
+  await c.setOffline(true); srv.close(); await p.reload(); await ready(); const before = asked.length, hits = srv.log.length;   // airplane mode
   await p.click('#shot'); await p.waitForFunction(() => document.body.dataset.screen === 'review', null, { timeout: 40000 });
   await p.screenshot({ path: path.join(out, 'ui-review.png') }); const usual = await p.evaluate(() => covers.length);
   const read = () => p.evaluate(() => new Promise((z) => { const h = worker.onmessage; worker.onmessage = (e) => { if (e.data.result) { worker.onmessage = h; z(e.data.result.lines.map((l) => l.text || '').join('\n')); } }; createImageBitmap(window.testBlob).then((im) => { const o = document.createElement('canvas'); o.width = im.width; o.height = im.height; const g = o.getContext('2d'); g.drawImage(im, 0, 0); const d = g.getImageData(0, 0, o.width, o.height); worker.postMessage({ id: -5, debug: 1, buf: d.data.buffer, width: o.width, height: o.height }); }); }));

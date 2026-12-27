@@ -19,7 +19,7 @@ function startWorker(n = threads()) {
   };
   worker.onerror = (e) => { if (!isReady) failed(e.message); else fail(); };
   worker.onmessage = ({ data: m }) => {
-    if (m.ready) { isReady = true; $('ready').textContent = 'Ready · works offline'; if (waiting) send(); keepOffline(); return; }
+    if (m.ready) { isReady = true; $('ready').textContent = 'Ready'; if (waiting) send(); keepOffline(); return; }
     if (!isReady) { failed(m.error); return; }
     if (m.id !== job) return;
     if (m.prog) $('bar').value = m.prog; else if (m.error) fail(m.error); else done(m.result);
@@ -161,5 +161,9 @@ document.addEventListener('visibilitychange', () => {
 addEventListener('pagehide', () => document.body.classList.add('away')); addEventListener('pageshow', () => document.body.classList.remove('away'));
 
 // saving the files for offline use starts after the text reader has loaded, so the first opening downloads them once
-function keepOffline() { if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js'); }
+function keepOffline() {
+  if (!('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.register('sw.js');
+  navigator.serviceWorker.ready.then(() => { if (isReady) $('ready').textContent = 'Ready · works offline'; });   // only once everything is saved
+}
 startWorker(); openCamera();
