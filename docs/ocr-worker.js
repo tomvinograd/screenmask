@@ -214,7 +214,7 @@ function stretch(img, o, dir, kind, own, read) {
   };
   const inside = []; for (let d = -o.w / 2 + o.h * 0.4; d < o.w / 2 - o.h * 0.4; d += step) inside.push(col(d));
   if (inside.length < 8) return; inside.sort((a, b) => a - b);
-  const low = inside[Math.floor(inside.length * 0.08)], line = Math.max(6, low + (inside[Math.floor(inside.length * 0.6)] - low) * 0.4, low * 1.25), gap = o.h * (kind === 'url' || kind === 'ip' ? 0.42 : 0.3), from = o.w / 2 - o.h * 0.25;
+  const low = inside[Math.floor(inside.length * 0.08)], line = Math.max(6, low + (inside[Math.floor(inside.length * 0.6)] - low) * 0.4, low * 1.25), gap = o.h * (kind === 'line' ? 1.1 : kind === 'url' || kind === 'ip' ? 0.42 : 0.3), from = o.w / 2 - o.h * 0.25;
   // where the next line that was read by itself begins: not further than that
   let stop = Infinity;
   for (const { b: q, r } of read) {
@@ -241,7 +241,8 @@ async function scan(img, extra, say, cut, early) {
     if (s > best + 0.05) { best = s; q = k; pic = im; boxes = bs; }
   }
   if (q % 2) { kept.clear(); boxes = await findLines(pic); }   // text is found better when it is upright: look again
-  const t1 = performance.now(); if (cut) for (const b of boxes) { b.cx -= b.w * (1 - cut) / 2 * Math.cos(b.t); b.cy -= b.w * (1 - cut) / 2 * Math.sin(b.t); b.w *= cut; b.parts = undefined; kept.clear(); }   // for the tests: the reader stops too early
+  const t1 = performance.now(); if (cut < 0) for (const b of boxes) { b.cx += b.w * -cut / 2 * Math.cos(b.t); b.cy += b.w * -cut / 2 * Math.sin(b.t); b.w *= 1 + cut; b.parts = undefined; kept.clear(); }
+  else if (cut) for (const b of boxes) { b.cx -= b.w * (1 - cut) / 2 * Math.cos(b.t); b.cy -= b.w * (1 - cut) / 2 * Math.sin(b.t); b.w *= cut; b.parts = undefined; kept.clear(); }   // for the tests: the reader stops too early
   if (cut) for (const b of boxes) kept.delete(b);
   const lines = [], covers = [], todo = boxes.flatMap((b) => [b, ...(b.parts || []).filter((p) => p.w > 2 * p.h).map((p) => ({ ...p, part: true }))]); let small = 0;
   const put = (b, f0, f1, kind, sure) => { const mid = ((f0 + f1) / 2 - 0.5) * b.w; const o = { cx: b.cx + mid * Math.cos(b.t), cy: b.cy + mid * Math.sin(b.t), w: (f1 - f0) * b.w, h: b.h, t: b.t, kind, sure }; covers.push(o); return o; };
@@ -293,6 +294,13 @@ async function scan(img, extra, say, cut, early) {
     if (o.w - w0 < 0.7 * b.h || o.ink < 0.45) continue;   // (a table border is not writing)
     const ex = b.cx + (b.w / 2 + 0.4 * b.h) * c, ey = b.cy + (b.w / 2 + 0.4 * b.h) * s;
     if (!read.some(({ b: q }) => q !== b && Math.abs((ex - q.cx) * Math.cos(q.t) + (ey - q.cy) * Math.sin(q.t)) < q.w / 2 && Math.abs(-(ex - q.cx) * Math.sin(q.t) + (ey - q.cy) * Math.cos(q.t)) < q.h / 2)) covers.push(o);
+  }
+  // writing right before or after a line that no reader saw at all: cover it
+  for (const { b, r } of read) for (const dir of [-1, 1]) {
+    if (!r.text || b.w < 2 * b.h || open.some((o) => o.b === b && o.dir === dir)) continue;
+    const o = { cx: b.cx, cy: b.cy, w: b.w, h: b.h, t: b.t, kind: 'unread', sure: false }, c = Math.cos(b.t), s = Math.sin(b.t);
+    stretch(pic, o, dir, 'line', b, read); const more = o.w - b.w; if (more < 1.2 * b.h || o.ink < 0.45) continue;
+    const d = dir * (b.w / 2 + more / 2 - 0.15 * b.h); covers.push({ ...o, cx: b.cx + d * c, cy: b.cy + d * s, w: more + 0.3 * b.h });
   }
   // a name at the very end of its box may go on in the next box: cover that one's first word too
   for (const { b, dir } of open) {

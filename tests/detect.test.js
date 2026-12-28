@@ -25,3 +25,5 @@ test('a dash for a dot', () => assert.deepEqual(got('at 192.47-12.242 ok'), ['19
 test('a word stuck to an address', () => assert.deepEqual(got('placehttps://dsfa.mock.com'), ['https://dsfa.mock.com']));
 test('a date is not an address', () => assert.deepEqual(got('2026-12-28 10:15:02.123'), []));
 test('a digit stuck to an address', () => assert.deepEqual(got('1https://portal.mock.com/login'), ['https://portal.mock.com/login']));
+for (const w of ['dlf432@bob', 'd|f43Z0b0b', 'dlf4e20bob', 'dl1432Øbob']) test('a garbled name: ' + w, () => assert.deepEqual(got('1 ' + w + ' is the right place'), [w]));
+for (const t of ['Windows Terminal', 'dfgdfsfgsdfgsdfgsd hi bye wow', 'icmp_seq=12 ttl=64', '2026-12-28T10:15', 'localized12 text', '12345678']) test('ordinary: ' + t, () => assert.deepEqual(got(t), []));

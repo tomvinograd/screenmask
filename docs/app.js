@@ -1,7 +1,7 @@
 'use strict';
 // ScreenMask: take pictures inside the app, cover server names / addresses, check each one, then save or share the covered copies.
 // The originals live in memory only (shots, pic). They are never written to storage and never sent anywhere.
-const VERSION = 8;   // the same number as APP in sw.js
+const VERSION = 9;   // the same number as APP in sw.js
 const $ = (id) => document.getElementById(id), BASE = new URL('./', location.href).href;
 const show = (s) => { document.body.dataset.screen = s; };
 let worker, isReady = false, broken = false, stream = null, job = 0;
@@ -18,7 +18,7 @@ times();
 function threads() { return localStorage.getItem('oneThread') ? 1 : Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) + (navigator.hardwareConcurrency >= 8 && navigator.deviceMemory >= 6 ? 2 : 0); }   // how many readers work side by side
 function startWorker(n = threads()) {
   const src = URL.createObjectURL(new Blob([`const BASE = ${JSON.stringify(BASE)}; importScripts(BASE + 'ocr-worker.js');`], { type: 'text/javascript' }));
-  worker = new Worker(src); isReady = false;
+  worker = self.phoneReader ? phoneReader() : new Worker(src); isReady = false;
   const failed = (why) => {
     worker.terminate(); if (n === 1) broken = true;
     if (n > 1) { localStorage.setItem('oneThread', '1'); startWorker(1); return; }
@@ -89,6 +89,7 @@ async function next() {   // read the pictures one after the other
   if (!isReady || busy) return;
   const s = (cur && cur.state === 'wait' && cur) || shots.find((x) => x.state === 'wait'); if (!s) return;
   busy = s; s.state = 'reading'; s.from = performance.now(); const id = ++job; if (s === cur) tell();
+  if (worker.phone) { worker.postMessage({ id, url: s.url, extra: myNames() }); return; }   // the Android app: the phone's own reader
   try {
     const c = await load(s), d = c.getContext('2d').getImageData(0, 0, c.width, c.height); c.width = c.height = 0;
     if (id === job && isReady) worker.postMessage({ id, buf: d.data.buffer, width: d.width, height: d.height, extra: myNames() }, [d.data.buffer]);
@@ -96,7 +97,7 @@ async function next() {   // read the pictures one after the other
 }
 function finished(s, r) {
   busy = null; s.state = r ? 'done' : 'failed';
-  if (r) { Object.assign(s, { turn: r.turn, lines: r.lines, covers: r.covers, small: r.small, ms: performance.now() - s.from, early: null, how: `shown ${sec(s.shown || 0)}, find ${sec(r.find)}, way up ${sec(r.way)}, read ${sec(r.read)}, ${r.cores} reader${r.cores > 1 ? 's' : ''}` }); took.picture = s.ms; times(); }
+  if (r) { Object.assign(s, { turn: r.turn, lines: r.lines, covers: r.covers, small: r.small, ms: performance.now() - s.from, early: null, how: r.how || `shown ${sec(s.shown || 0)}, find ${sec(r.find)}, way up ${sec(r.way)}, read ${sec(r.read)}, ${r.cores} reader${r.cores > 1 ? 's' : ''}` }); took.picture = s.ms; times(); }
   if (s === cur) look(s); next();
 }
 function close() { keep(); if (pic) pic.width = pic.height = 0; pic = null; cur = null; covers = []; lines = []; $('view').width = $('view').height = 0; }
@@ -203,9 +204,9 @@ function files() {   // the covered copies - only after every picture was looked
   keep(); const s = shots.find((x) => !x.seen || !x.made); if (!s) return Promise.all(shots.map((x) => x.made));
   hint = s; look(s); return null;
 }
-function download(fs) { fs.forEach((f, i) => setTimeout(() => { const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }, i * 500)); saved = true; }
+function download(fs) { if (self.phoneSave) { phoneSave(fs).then(() => { saved = true; $('info').textContent = 'Saved in the gallery, in the album ScreenMask.'; }, () => { $('info').textContent = 'Could not save.'; }); return; } fs.forEach((f, i) => setTimeout(() => { const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }, i * 500)); saved = true; }
 $('save').onclick = async () => { const fs = await files(); if (fs) download(fs); };
-$('share').onclick = async () => { const fs = await files(); if (!fs) return; if (navigator.canShare && navigator.canShare({ files: fs })) navigator.share({ files: fs }).then(() => { saved = true; }, () => {}); else download(fs); };
+$('share').onclick = async () => { const fs = await files(); if (!fs) return; if (self.phoneShare) phoneShare(fs).then(() => { saved = true; }, () => { $('info').textContent = 'Could not share.'; }); else if (navigator.canShare && navigator.canShare({ files: fs })) navigator.share({ files: fs }).then(() => { saved = true; }, () => {}); else download(fs); };
 
 const step = (d) => { const s = shots[shots.indexOf(cur) + d]; if (s) look(s); };
 $('prev').onclick = () => step(-1); $('next').onclick = () => step(1);
@@ -238,6 +239,7 @@ addEventListener('pagehide', () => document.body.classList.add('away')); addEven
 
 // saving the files for offline use starts after the text reader has loaded, so the first opening downloads them once
 function keepOffline() {
+  if (self.phoneReader) { $('ready').textContent = 'Ready · no internet access'; return; }
   if (!('serviceWorker' in navigator)) return;
   navigator.serviceWorker.register('sw.js').catch(() => {});
   navigator.serviceWorker.ready.then(() => { if (isReady) $('ready').textContent = 'Ready · works offline'; });   // only once everything is saved

@@ -16,6 +16,9 @@
     // the same with letters stuck in front (the reader drops spaces: "ongba4711prod"), or cut at the edge of the picture ("r4336test")
     { kind: 'server', re: new RegExp(`[a-zA-Z]{3,}${D}{4}[a-zA-Z0-9_-]*`, 'g'), sure: () => false, ok: (m) => /[a-zA-Z]{2}[a-zA-Z0-9]\d{2,}/.test(m) && count(m, /\d/g) >= 3 },
     { kind: 'server', re: /(?<![a-zA-Z0-9.:-])[a-zA-Z]{0,2}\d{2,6}[a-zA-Z]{3,}[a-zA-Z0-9_-]*/g, sure: () => false },
+    // a name with wrong characters in it ("dlf432@bob", "d|f43Z0b0b"): starts like letters, digits soon after
+    { kind: 'server', re: /(?<![^\s"'(\[<>=,;@\/\\])[^\s"'(\[<>=,;:\/\\.]{7,}/g, sure: () => false,
+      ok: (m) => /^[a-zA-Z|!018$]{2,4}[^\s]/.test(m) && count(m.slice(0, 4), /[a-zA-Z]/g) >= 2 && count(m.slice(2, 8), /\d/g) >= 2 },
     // one digit was lost ("pbf666prod")
     { kind: 'server', re: /(?<![a-zA-Z0-9.-])[a-zA-Z]{3}\d{3}[a-zA-Z]{2,}[a-zA-Z0-9_-]*/g, sure: () => false },
     // \\server\share and user@server:
